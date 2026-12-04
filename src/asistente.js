@@ -68,3 +68,28 @@ export const textoParaVoz = (md) => textoPlano(md)
   .replace(/[|#>_~]/g, ' ')
   .replace(/[ \t]+/g, ' ')
   .trim();
+
+// ---------- Archivos adjuntos al Asistente ----------
+// Excel/CSV se leen en el navegador y se mandan como texto (CSV por hoja); PDF e imágenes, en base64.
+export const LIMITE_TEXTO_ADJUNTO = 400000;           // caracteres
+export const LIMITE_BINARIO_ADJUNTO = 6 * 1024 * 1024; // bytes (PDF o imagen)
+const IMAGENES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+
+// Qué hacer con un archivo según su extensión: 'hoja' | 'pdf' | 'imagen' | null (no soportado).
+export function clasificarAdjunto(nombre) {
+  const ext = String(nombre || '').toLowerCase().split('.').pop();
+  if (['xlsx', 'xls', 'xlsm', 'csv', 'ods'].includes(ext)) return { clase: 'hoja' };
+  if (ext === 'pdf') return { clase: 'pdf', mediaType: 'application/pdf' };
+  if (IMAGENES[ext]) return { clase: 'imagen', mediaType: IMAGENES[ext] };
+  return null;
+}
+
+// Un libro de Excel (hojas como matrices de celdas) → texto CSV con el nombre de cada hoja.
+// hojas: [{ nombre, csv }]. Devuelve null si queda vacío.
+export function textoDeHojas(hojas) {
+  const partes = (hojas || [])
+    .map(h => ({ nombre: h.nombre, csv: String(h.csv || '').replace(/(\r?\n)+$/, '') }))
+    .filter(h => h.csv.replace(/[,;\s]/g, ''))
+    .map(h => `### Hoja: ${h.nombre}\n${h.csv}`);
+  return partes.length ? partes.join('\n\n') : null;
+}
