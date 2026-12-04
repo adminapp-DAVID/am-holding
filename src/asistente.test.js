@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { etiquetaColumna, monedaDeFila, textoCelda, datosGrafico, filasExcel, nombreArchivo, textoPlano, textoParaVoz } from './asistente';
+import { etiquetaColumna, monedaDeFila, textoCelda, datosGrafico, filasExcel, nombreArchivo, textoPlano, textoParaVoz, clasificarAdjunto, textoDeHojas } from './asistente';
 
 const tabla = {
   titulo: 'Gastos octubre',
@@ -47,5 +47,19 @@ describe('asistente', () => {
 
   it('texto para voz sin emojis ni viñetas', () => {
     expect(textoParaVoz('✅ **Listo**\n- Uno | dos')).toBe('Listo\nUno dos');
+  });
+});
+
+describe('adjuntos del asistente', () => {
+  it('clasifica por extensión', () => {
+    expect(clasificarAdjunto('Resumen.XLSX')).toEqual({ clase: 'hoja' });
+    expect(clasificarAdjunto('a.csv')).toEqual({ clase: 'hoja' });
+    expect(clasificarAdjunto('f.pdf')).toEqual({ clase: 'pdf', mediaType: 'application/pdf' });
+    expect(clasificarAdjunto('foto.jpg')).toEqual({ clase: 'imagen', mediaType: 'image/jpeg' });
+    expect(clasificarAdjunto('nota.docx')).toBeNull();
+  });
+  it('arma el texto por hoja y omite hojas vacías', () => {
+    expect(textoDeHojas([{ nombre: 'Datos', csv: 'a,b\n1,2\n' }, { nombre: 'Vacía', csv: ',,\n,,' }])).toBe('### Hoja: Datos\na,b\n1,2');
+    expect(textoDeHojas([{ nombre: 'X', csv: '' }])).toBeNull();
   });
 });

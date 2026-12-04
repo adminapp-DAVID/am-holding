@@ -3,12 +3,12 @@ import jsPDF from 'jspdf';
 import 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { supabase } from './supabaseClient';
-import { Check, FileDown, FileSpreadsheet, Loader2, Mic, MicOff, Send, Sparkles, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, FileDown, FileSpreadsheet, Loader2, Mic, MicOff, Paperclip, Send, Sparkles, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
-import { etiquetaColumna, textoCelda, datosGrafico, filasExcel, nombreArchivo, textoPlano, textoParaVoz } from './asistente';
+import { etiquetaColumna, textoCelda, datosGrafico, filasExcel, nombreArchivo, textoPlano, textoParaVoz, clasificarAdjunto, textoDeHojas, LIMITE_TEXTO_ADJUNTO, LIMITE_BINARIO_ADJUNTO } from './asistente';
 
 // ✨ Asistente (Administrador / Coordinadora / Gerente). Se pregunta en lenguaje natural (escrito
 // o dictado); la Edge Function supabase/functions/asistente consulta el sistema con los permisos
@@ -195,6 +195,41 @@ const AsistenteView = ({ user, formatMoneyByMoneda, onEjecutarAccion }) => {
   });
   const finRef = useRef(null);
   const reconocimientoRef = useRef(null);
+  // Archivo adjunto (📎): se manda con cada pregunta mientras esté puesto, para poder pedir varias correcciones.
+  const [adjunto, setAdjunto] = useState(null); // { nombre, clase, mediaType?, contenido }
+  const [leyendoAdjunto, setLeyendoAdjunto] = useState(false);
+  const archivoRef = useRef(null);
+
+  const elegirAdjunto = async (e) => {
+    const archivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!archivo) return;
+    const tipo = clasificarAdjunto(archivo.name);
+    if (!tipo) { alert('Formato no soportado. Adjunta Excel (.xlsx, .xls), CSV, PDF o una imagen (PNG, JPG).'); return; }
+    setLeyendoAdjunto(true);
+    try {
+      if (tipo.clase === 'hoja') {
+        const libro = XLSX.read(await archivo.arrayBuffer(), { type: 'array', cellDates: true });
+        const texto = textoDeHojas(libro.SheetNames.map(n => ({ nombre: n, csv: XLSX.utils.sheet_to_csv(libro.Sheets[n], { blankrows: false }) })));
+        if (!texto) { alert('El archivo no tiene datos.'); return; }
+        if (texto.length > LIMITE_TEXTO_ADJUNTO) { alert('El archivo es muy grande para el asistente. Déjale solo las hojas o filas que quieres revisar.'); return; }
+        setAdjunto({ nombre: archivo.name, clase: 'hoja', contenido: texto });
+      } else {
+        if (archivo.size > LIMITE_BINARIO_ADJUNTO) { alert('El archivo pesa más de 6 MB. Usa uno más liviano.'); return; }
+        const base64 = await new Promise((ok, mal) => {
+          const r = new FileReader();
+          r.onload = () => ok(String(r.result).split(',')[1] || '');
+          r.onerror = () => mal(r.error);
+          r.readAsDataURL(archivo);
+        });
+        setAdjunto({ nombre: archivo.name, clase: tipo.clase, mediaType: tipo.mediaType, contenido: base64 });
+      }
+    } catch (err) {
+      alert('No se pudo leer el archivo: ' + (err?.message || err));
+    } finally {
+      setLeyendoAdjunto(false);
+    }
+  };
 
   useEffect(() => {
     try { sessionStorage.setItem(CLAVE_SESION, JSON.stringify(mensajes)); } catch { /* sin almacenamiento */ }
@@ -239,12 +274,15 @@ const AsistenteView = ({ user, formatMoneyByMoneda, onEjecutarAccion }) => {
     const q = String(texto ?? pregunta).trim();
     if (!q || pensando) return;
     reconocimientoRef.current?.stop();
-    const conPregunta = [...mensajes, { rol: 'user', texto: q }];
+    const conPregunta = [...mensajes, { rol: 'user', texto: q, ...(adjunto ? { adjunto: adjunto.nombre } : {}) }];
     setMensajes(conPregunta);
     setPregunta('');
     setPensando(true);
     const { data, error } = await supabase.functions.invoke('asistente', {
-      body: { mensajes: conPregunta.filter(m => !m.error).map(m => ({ rol: m.rol, texto: m.texto })) },
+      body: {
+        mensajes: conPregunta.filter(m => !m.error).map(m => ({ rol: m.rol, texto: m.texto })),
+        ...(adjunto ? { adjunto: { nombre: adjunto.nombre, clase: adjunto.clase, media_type: adjunto.mediaType, contenido: adjunto.contenido } } : {}),
+      },
     });
     let mensajeError = data?.error || null;
     if (error && !mensajeError) {
@@ -319,7 +357,10 @@ const AsistenteView = ({ user, formatMoneyByMoneda, onEjecutarAccion }) => {
           m.nota ? (
             <p key={i} className="m-0 text-center text-xs text-muted-foreground">{m.texto.replace(/^\[Sistema\]\s*/, '')}</p>
           ) : m.rol === 'user' ? (
-            <div key={i} className="ml-auto max-w-[80%] rounded-lg bg-primary/10 px-3 py-2 text-sm whitespace-pre-wrap">{m.texto}</div>
+            <div key={i} className="ml-auto max-w-[80%] rounded-lg bg-primary/10 px-3 py-2 text-sm whitespace-pre-wrap">
+              {m.adjunto && <span className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><Paperclip size={12} /> {m.adjunto}</span>}
+              {m.texto}
+            </div>
           ) : (
             <div key={i} className={`rounded-lg border border-solid px-3 py-2 ${m.error ? 'border-destructive/40 text-destructive' : 'border-border bg-card'}`}>
               <TextoRespuesta texto={m.texto} />
@@ -341,7 +382,20 @@ const AsistenteView = ({ user, formatMoneyByMoneda, onEjecutarAccion }) => {
         {pensando && <p className="m-0 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Consultando el sistema…</p>}
         <div ref={finRef} />
 
+        {(adjunto || leyendoAdjunto) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {leyendoAdjunto ? <><Loader2 size={12} className="animate-spin" /> Leyendo el archivo…</> : (
+              <span className="flex items-center gap-1 rounded-md border border-solid border-primary/40 bg-primary/5 px-2 py-1 text-foreground">
+                <Paperclip size={12} /> {adjunto.nombre}
+                <button type="button" onClick={() => setAdjunto(null)} title="Quitar el archivo" aria-label="Quitar el archivo" className="ml-1 cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"><X size={12} /></button>
+              </span>
+            )}
+            {adjunto && <span>Se envía con cada pregunta hasta que lo quites. Ej.: "corrige este archivo con los datos del sistema".</span>}
+          </div>
+        )}
         <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); enviar(); }}>
+          <input ref={archivoRef} type="file" accept=".xlsx,.xls,.xlsm,.csv,.ods,.pdf,.png,.jpg,.jpeg,.webp" style={{ display: 'none' }} onChange={elegirAdjunto} />
+          <Button type="button" variant="outline" onClick={() => archivoRef.current?.click()} disabled={pensando || leyendoAdjunto} title="Adjuntar archivo (Excel, CSV, PDF o imagen)" aria-label="Adjuntar archivo"><Paperclip size={14} /></Button>
           <Textarea
             aria-label="Pregunta"
             rows={2}

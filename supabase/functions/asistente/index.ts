@@ -34,6 +34,33 @@ const ROLES_EQUIVALENTES: Record<string, string> = { 'Gerente Financiero': 'Coor
 const MAX_FILAS_CONSULTA = 5000;   // filas que se traen de la base por consulta
 const MAX_FILAS_A_CLAUDE = 150;    // filas que se le muestran a Claude (el resto queda para exportar)
 const MAX_VUELTAS = 12;            // llamadas a Claude por pregunta
+const LIMITE_TEXTO_ADJUNTO = 400000;           // caracteres (Excel/CSV como texto)
+const LIMITE_BASE64_ADJUNTO = 8.5 * 1024 * 1024; // ≈ 6 MB de PDF o imagen
+const IMAGENES_ADJUNTO = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
+// Archivo adjunto de la pregunta → bloques de contenido para Claude (van antes del texto de la pregunta).
+function bloquesAdjunto(adjunto: unknown): Anthropic.ContentBlockParam[] {
+  if (!adjunto || typeof adjunto !== 'object') return [];
+  const a = adjunto as { nombre?: unknown; clase?: unknown; media_type?: unknown; contenido?: unknown };
+  const nombre = String(a.nombre || 'archivo').slice(0, 200);
+  const contenido = typeof a.contenido === 'string' ? a.contenido : '';
+  if (!contenido) return [];
+  if (a.clase === 'hoja') {
+    if (contenido.length > LIMITE_TEXTO_ADJUNTO) throw new Error('El archivo adjunto es muy grande.');
+    return [{ type: 'text', text: `Archivo adjunto "${nombre}" (cada hoja en CSV):\n\n${contenido}` }];
+  }
+  if (contenido.length > LIMITE_BASE64_ADJUNTO) throw new Error('El archivo adjunto pesa más de 6 MB.');
+  if (a.clase === 'pdf') {
+    return [{ type: 'document', title: nombre, source: { type: 'base64', media_type: 'application/pdf', data: contenido } }];
+  }
+  if (a.clase === 'imagen' && IMAGENES_ADJUNTO.includes(String(a.media_type))) {
+    return [
+      { type: 'text', text: `Imagen adjunta "${nombre}":` },
+      { type: 'image', source: { type: 'base64', media_type: a.media_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', data: contenido } },
+    ];
+  }
+  throw new Error('Formato de archivo no soportado.');
+}
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -281,7 +308,12 @@ Notas del negocio:
 - En gastos, tipo 'Traslado' es movimiento entre cuentas (cuenta_salida → cuenta_destino), no es gasto real; neutro=true también indica que no cuenta como gasto. Al hablar de "gastos" exclúyelos salvo que pidan traslados.
 - Estados de solicitudes: Pendiente, Aprobado, Pagado, Devuelto, Legalizado (y otros que veas en los datos).
 - empresa, responsable y ceco son nombres; para filtrar por persona o empresa usa el operador "contiene".
-- Si no conoces los valores posibles de una columna, consúltalos con agrupar_por esa columna.`;
+- Si no conoces los valores posibles de una columna, consúltalos con agrupar_por esa columna.
+
+Archivos adjuntos:
+- El usuario puede adjuntar un archivo (Excel/CSV como texto por hoja, PDF o imagen) a su pregunta, por ejemplo uno que tú mismo le diste antes. Léelo completo.
+- Si pide corregirlo o revisarlo: compara sus cifras con el sistema (consultar_datos) cuando apliquen, y entrega la versión corregida con mostrar_tabla (opción B: encabezados + filas), con las mismas columnas y el mismo orden del original salvo que pida otra cosa, para que la exporte a Excel. En el texto di qué filas o valores cambiaste y por qué, en pocas líneas.
+- No inventes datos para completar el archivo: si algo no está en el sistema ni en el archivo, déjalo como viene y dilo.`;
 
 // Valida una acción pedida por Claude y arma la propuesta que la app muestra para confirmar.
 // Solo lee (con RLS); la escritura la hace la app al confirmar.
@@ -414,6 +446,13 @@ Deno.serve(async (req) => {
 
     const client = new Anthropic({ apiKey });
     const messages: Anthropic.MessageParam[] = historial;
+    // Archivo adjunto: va con la última pregunta (antes del texto).
+    let adjuntoBloques: Anthropic.ContentBlockParam[] = [];
+    try { adjuntoBloques = bloquesAdjunto(body?.adjunto); } catch (e) { return json({ error: e instanceof Error ? e.message : String(e) }, 400); }
+    if (adjuntoBloques.length) {
+      const ultima = messages[messages.length - 1];
+      ultima.content = [...adjuntoBloques, { type: 'text', text: String(ultima.content) }];
+    }
     const consultas = new Map<string, Record<string, unknown>[]>();
     const tablas: unknown[] = [];
     const acciones: unknown[] = [];
@@ -422,15 +461,16 @@ Deno.serve(async (req) => {
     let texto = '';
 
     for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
-      const resp = await client.messages.create({
+      // Con archivo adjunto la respuesta puede traer la tabla corregida completa: más espacio y en streaming.
+      const resp = await client.messages.stream({
         model: MODELO,
-        max_tokens: 16000,
+        max_tokens: adjuntoBloques.length ? 64000 : 16000,
         thinking: { type: 'adaptive' },
         // Caché de herramientas + instrucciones (iguales en cada vuelta de la misma pregunta).
         system: [{ type: 'text', text: sistema(yo.nombre, yo.rol, puedeActuar), cache_control: { type: 'ephemeral' } }],
         tools: puedeActuar ? [...tools, herramientaAccion] : tools,
         messages,
-      });
+      }).finalMessage();
       uso.entrada += resp.usage.input_tokens + (resp.usage.cache_read_input_tokens || 0) + (resp.usage.cache_creation_input_tokens || 0);
       uso.salida += resp.usage.output_tokens;
       texto = resp.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('\n').trim() || texto;
