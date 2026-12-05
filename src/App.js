@@ -10,6 +10,7 @@ import JSZip from 'jszip';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import { construirExcelTraslado, destinoTraslado } from './traslados';
+import { monedaDeMovimiento } from './contabilidad';
 import logoAmHolding from './assets/logos/logo-am-holding.png';
 import logoNoss from './assets/logos/logo-noss.png';
 import logoProGlobal from './assets/logos/logo-pro-global.png';
@@ -7455,8 +7456,8 @@ const App = () => {
         ? g.valorDestino
         : g.valor;
       return [
-        { ...g, _origen: 'gasto', _ladoTraslado: 'salida', empresa: g.empresa, cuenta: g.cuentaSalida },
-        { ...g, _origen: 'gasto', _ladoTraslado: 'entrada', empresa: empresaDestino, cuenta: cuentaDestinoNombre, valor: valorEntrada },
+        { ...g, _origen: 'gasto', _ladoTraslado: 'salida', _empresaOrigen: g.empresa, empresa: g.empresa, cuenta: g.cuentaSalida },
+        { ...g, _origen: 'gasto', _ladoTraslado: 'entrada', _empresaOrigen: g.empresa, empresa: empresaDestino, cuenta: cuentaDestinoNombre, valor: valorEntrada },
       ];
     }),
     ...ingresosUsuario.map(i => ({ ...i, tipo: 'Ingreso', _origen: 'ingreso' })),
@@ -7672,11 +7673,10 @@ const App = () => {
   // todo a partir de `registrosFinanzas` (el filtro que se está viendo en pantalla ahora mismo).
   const construirDatosInformeFinanzas = () => {
     const datos = registrosFinanzas;
-    // Mismos criterios que el Dashboard Financiero: cada movimiento se agrupa en la moneda de SU
-    // EMPRESA (las de COP pagan en COP; ARKO en USD — la única excepción, FOR SEVEN en USD pagado en
-    // COP, queda como Gasto Neutro en COP). Los Pagos a Tercero sí cuentan como gasto y no suman
+    // Mismos criterios que el Dashboard Financiero: cada movimiento se agrupa en su moneda real
+    // (moneda_pago o, si no la tiene, la de su empresa; ver monedaDeMovimiento). Los Pagos a Tercero sí cuentan como gasto y no suman
     // los Gastos Neutros ni lo que sigue Pendiente (aún no pagado/recibido).
-    const monedaR = (r) => getMoneda(r.empresa);
+    const monedaR = (r) => monedaDeMovimiento(r, getMoneda);
     const esGastoInforme = (r) => r._origen === 'gasto' && r.tipo !== 'Traslado' && !r.neutro && r.estado !== 'Pendiente';
     const esIngresoInforme = (r) => r.tipo === 'Ingreso' && r.estado !== 'Pendiente';
     const monedasPresentes = [...new Set(datos.map(monedaR))].sort();
@@ -7937,7 +7937,7 @@ const App = () => {
   // en USD. La única excepción (FOR SEVEN: Pago a Tercero solicitado en USD y pagado en COP) se
   // registra como Gasto Neutro en COP y no suma como gasto.
   // Moneda real del pago (moneda_pago, p. ej. un Pago a Tercero en USD/EUR) o, si no la tiene, la de la empresa.
-  const monedaMovimiento = (m) => (m.tipo !== 'Traslado' && m.moneda) || getMoneda(m.empresa);
+  const monedaMovimiento = (m) => monedaDeMovimiento(m, getMoneda);
 
   // Los Traslados viven en la tabla de gastos pero NO son gastos: mueven plata entre cuentas
   // (propias o de otra empresa de la holding). Se excluyen de Gastos/Balance/CECOs y se
@@ -8245,14 +8245,8 @@ const App = () => {
   const downloadReporteFinanzas = () => {
     const encabezados = ['Fecha', 'Registrado en el sistema', 'Movimiento', 'Lado', 'Colaborador', 'Empresa', 'CECO', 'Nombre CECO', 'Cuenta', 'Cuenta contraparte', 'Detalle', 'Valor', 'Moneda', 'Valor bruto', 'Deducción', 'Estado', 'Gasto neutro', 'Tercero', 'Documento tercero', 'Origen', 'Concepto de Presupuesto', 'Observaciones', 'Soportes', 'Soporte (link Drive)', 'Lote de pago'];
     const registrado = (iso) => (iso ? new Date(iso).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }) : '');
-    const monedaFila = (r) => {
-      if (r.tipo === 'Traslado') {
-        const origen = gastosUsuario.find(g => g.id === r.id) || r;
-        return r._ladoTraslado === 'entrada' && r.empresa !== 'Empresa Externa' ? getMoneda(r.empresa) : getMoneda(origen.empresa);
-      }
-      const esPagoTercero = r.tipo === 'Pago a Tercero' || !!r.terceroInfo;
-      return (esPagoTercero || (r.tipo === 'Gasto' && r.moneda)) ? (r.moneda || getMoneda(r.empresa)) : getMoneda(r.empresa);
-    };
+    // Misma regla de moneda que Contabilidad, el Informe y el Dashboard (monedaDeMovimiento).
+    const monedaFila = (r) => monedaDeMovimiento(r, getMoneda);
     const origenFila = (r) => {
       if (r.solicitudOrigenId) return 'Solicitudes';
       if (r.observaciones === OBSERVACIONES_GASTO_DESDE_PRESUPUESTO) return 'Presupuesto';
