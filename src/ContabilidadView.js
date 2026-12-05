@@ -10,7 +10,7 @@ import { guardarSoporteGirado, paginasPdf } from './girarSoportes';
 import { vistaPreviaDrive } from './drive';
 import {
   AGRUPACIONES, CAMPOS_ORDEN, FILTRO_CONTABILIDAD, MESES, agruparFilas, filasContabilidad, filtrarFilas, ordenarFilas,
-  tipoArchivo, totalesPorMoneda,
+  tipoArchivo, resumenPorClase,
 } from './contabilidad';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -448,13 +448,14 @@ const ContabilidadView = ({
   const [cerrados, setCerrados] = useState(() => new Set());
   const [visor, setVisor] = useState(null);
 
-  const filas = useMemo(() => filasContabilidad(registros, tieneExcelSolicitud), [registros, tieneExcelSolicitud]);
+  const filas = useMemo(() => filasContabilidad(registros, tieneExcelSolicitud, getMoneda), [registros, tieneExcelSolicitud, getMoneda]);
   const monedaDe = useCallback((x) => x.moneda || getMoneda(x.empresa), [getMoneda]);
   const formatoValor = useCallback((x) => formatMoneyByMoneda(x.valor, monedaDe(x)), [formatMoneyByMoneda, monedaDe]);
 
   const anios = useMemo(() => [...new Set(filas.map(x => x.anio).filter(Boolean))].sort().reverse(), [filas]);
   const cuentas = useMemo(() => [...new Set(filas.filter(x => !filtro.empresa || x.empresa === filtro.empresa).map(x => x.cuenta).filter(Boolean))].sort(), [filas, filtro.empresa]);
   const tipos = useMemo(() => [...new Set(filas.map(x => x.tipo).filter(Boolean))].sort(), [filas]);
+  const estados = useMemo(() => [...new Set(filas.map(x => x.estado).filter(Boolean))].sort(), [filas]);
 
   const visibles = useMemo(() => ordenarFilas(filtrarFilas(filas, filtro), orden.campo, orden.direccion), [filas, filtro, orden]);
   const grupos = useMemo(() => agruparFilas(visibles, agrupar, orden.direccion), [visibles, agrupar, orden.direccion]);
@@ -472,10 +473,10 @@ const ContabilidadView = ({
   const abrir = (x) => setVisor(x);
 
   const exportarLista = () => {
-    const encabezados = ['Fecha', 'Empresa', 'Cuenta', 'Tipo', 'Concepto', 'CECO', 'Valor', 'Moneda', 'Soportes'];
-    const datos = visibles.map(x => [x.fecha, x.empresa, x.cuenta, x.tipo, x.concepto, x.ceco, x.valor, monedaDe(x), x.soportes || (x.soporteDriveLink ? 'Drive' : 0)]);
+    const encabezados = ['Fecha', 'Empresa', 'Cuenta', 'Tipo', 'Concepto', 'CECO', 'Valor', 'Moneda', 'Estado', 'Gasto neutro', 'Soportes'];
+    const datos = visibles.map(x => [x.fecha, x.empresa, x.cuenta, x.tipo, x.concepto, x.ceco, x.valor, monedaDe(x), x.estado, x.neutro ? 'Sí' : '', x.soportes || (x.soporteDriveLink ? 'Drive' : 0)]);
     const ws = XLSX.utils.aoa_to_sheet([encabezados, ...datos]);
-    ws['!cols'] = [12, 28, 26, 14, 45, 16, 16, 8, 10].map(wch => ({ wch }));
+    ws['!cols'] = [12, 28, 26, 14, 45, 16, 16, 8, 12, 10, 10].map(wch => ({ wch }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Soportes');
     XLSX.writeFile(wb, `Contabilidad_soportes_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -575,6 +576,13 @@ const ContabilidadView = ({
                 {tipos.map(t => <option key={t} value={t}>{t}</option>)}
               </Select>
             </Campo>
+            <Campo label="Estado" htmlFor="ct-estado">
+              <Select id="ct-estado" value={filtro.estado} onChange={setF('estado')}>
+                <option value="">Todos</option>
+                {estados.map(t => <option key={t} value={t}>{t}</option>)}
+                <option value="Neutro">Gasto neutro</option>
+              </Select>
+            </Campo>
             <Campo label="Buscar" htmlFor="ct-buscar" className="sm:col-span-2 lg:col-span-1 xl:col-span-2">
               <div className="relative">
                 <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -613,7 +621,10 @@ const ContabilidadView = ({
             <div className="flex flex-col gap-4">
               {grupos.map(g => {
                 const abierto = !cerrados.has(g.clave);
-                const totales = totalesPorMoneda(g.filas, monedaDe);
+                const resumen = resumenPorClase(g.filas, monedaDe);
+                const partes = [['ingreso', 'Ingresos', 'text-success'], ['gasto', 'Gastos', 'text-destructive'], ['traslado', 'Traslados', 'text-muted-foreground']]
+                  .filter(([c]) => Object.keys(resumen[c]).length)
+                  .map(([c, etiqueta, clase]) => ({ c, etiqueta, clase, texto: Object.entries(resumen[c]).map(([m, v]) => formatMoneyByMoneda(v, m)).join(' · ') }));
                 return (
                   <div key={g.clave} className="overflow-hidden rounded-lg border border-solid border-border">
                     {agrupar !== 'ninguno' && (
@@ -622,7 +633,10 @@ const ContabilidadView = ({
                         <ChevronDown size={16} className={cn('transition-transform', !abierto && '-rotate-90')} />
                         <span className="text-sm font-bold">{g.titulo}</span>
                         <span className="text-xs text-muted-foreground">{g.filas.length} registros · {g.filas.reduce((s, x) => s + x.soportes, 0)} soportes</span>
-                        <span className="ml-auto text-xs font-semibold">{Object.entries(totales).map(([m, v]) => formatMoneyByMoneda(v, m)).join(' · ')}</span>
+                        <span className="ml-auto flex flex-wrap gap-x-3 text-xs font-semibold">
+                          {partes.map(p => <span key={p.c} className={p.clase}>{p.etiqueta}: {p.texto}</span>)}
+                          {resumen.sinSumar > 0 && <span className="font-normal text-muted-foreground" title="Gastos neutros y movimientos Pendientes: se muestran pero no suman, igual que en el Dashboard">{resumen.sinSumar} sin sumar</span>}
+                        </span>
                       </button>
                     )}
                     {abierto && (
@@ -655,6 +669,8 @@ const ContabilidadView = ({
                                   <span className="text-sm">{x.concepto || '—'}</span>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                     <Badge variant={VARIANTE_TIPO[x.tipo] || 'muted'} className="text-[0.65rem]">{x.tipo}</Badge>
+                                    {x.neutro && <Badge variant="muted" className="text-[0.65rem]" title="Gasto neutro: no suma como gasto">Neutro</Badge>}
+                                    {x.estado === 'Pendiente' && <Badge variant="warning" className="text-[0.65rem]" title="Aún no pagado/recibido: no suma">Pendiente</Badge>}
                                     {x.ceco && <span className="text-[0.7rem] text-muted-foreground">{x.ceco}</span>}
                                   </div>
                                 </TableCell>

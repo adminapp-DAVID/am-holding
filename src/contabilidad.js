@@ -13,7 +13,28 @@ export const nombreMes = (aaaamm) => {
 // `tieneExcel(solicitudId)`: la solicitud de origen tiene Excel (Legalización / Reembolso), que
 // cuenta como un soporte más. Todo Traslado tiene su Excel (lo arma traslados.js).
 const conExcel = (r, tieneExcel) => r.tipo === 'Traslado' || !!(r.solicitudOrigenId && tieneExcel(r.solicitudOrigenId));
-export const filasContabilidad = (registros, tieneExcel = () => false) => (registros || [])
+// Moneda de un movimiento, la MISMA regla en Contabilidad, el Reporte de Finanzas, el Informe y el
+// Dashboard: la moneda real del pago (moneda_pago) o, si no la tiene, la de la empresa. Un Traslado
+// va en la moneda de la empresa de cada lado (la entrada en la del destino, porque su valor es
+// valorDestino), salvo la entrada a una Empresa Externa, que conserva la de origen.
+export const monedaDeMovimiento = (r, getMoneda) => {
+  if (r.tipo === 'Traslado') {
+    const entradaInterna = r._ladoTraslado === 'entrada' && r.empresa !== 'Empresa Externa';
+    return getMoneda(entradaInterna ? r.empresa : (r._empresaOrigen || r.empresa));
+  }
+  return r.moneda || getMoneda(r.empresa);
+};
+
+// Cómo cuenta un movimiento en los totales (igual que el Dashboard Financiero): los Traslados
+// van aparte, y los Gastos Neutros y lo que sigue Pendiente no suman como gasto ni ingreso.
+export const claseMovimiento = (x) => {
+  if (x.tipo === 'Traslado') return 'traslado';
+  if (x.neutro) return 'neutro';
+  if (x.estado === 'Pendiente') return 'pendiente';
+  return x.entidadTipo === 'ingreso' ? 'ingreso' : 'gasto';
+};
+
+export const filasContabilidad = (registros, tieneExcel = () => false, getMoneda = null) => (registros || [])
   .filter(r => r._ladoTraslado !== 'entrada')
   .map(r => ({
     clave: `${r._origen}:${r.id}`,
@@ -27,7 +48,9 @@ export const filasContabilidad = (registros, tieneExcel = () => false) => (regis
     concepto: r.detalle || '',
     tipo: r.tipo || '',
     valor: parseFloat(r.valor) || 0,
-    moneda: r.moneda || '',
+    moneda: getMoneda ? monedaDeMovimiento(r, getMoneda) : (r.moneda || ''),
+    estado: r.estado || '',
+    neutro: !!r.neutro,
     ceco: r.ceco || '',
     conExcel: conExcel(r, tieneExcel),
     soportes: (r.cantidadSoportes || 0) + (conExcel(r, tieneExcel) ? 1 : 0),
@@ -38,7 +61,7 @@ export const filasContabilidad = (registros, tieneExcel = () => false) => (regis
 
 const normalizar = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-export const FILTRO_CONTABILIDAD = { empresa: '', cuenta: '', anio: '', mes: '', desde: '', hasta: '', tipo: '', texto: '', soloConSoportes: false };
+export const FILTRO_CONTABILIDAD = { empresa: '', cuenta: '', anio: '', mes: '', desde: '', hasta: '', tipo: '', estado: '', texto: '', soloConSoportes: false };
 
 export const filtrarFilas = (filas, f) => {
   const texto = normalizar(f.texto).trim();
@@ -50,6 +73,7 @@ export const filtrarFilas = (filas, f) => {
     (!f.desde || x.fecha >= f.desde) &&
     (!f.hasta || x.fecha <= f.hasta) &&
     (!f.tipo || x.tipo === f.tipo) &&
+    (!f.estado || (f.estado === 'Neutro' ? x.neutro : x.estado === f.estado)) &&
     (!f.soloConSoportes || x.soportes > 0 || !!x.soporteDriveLink) &&
     (!texto || normalizar(`${x.concepto} ${x.cuenta} ${x.empresa} ${x.ceco} ${x.tipo}`).includes(texto)));
 };
@@ -98,6 +122,16 @@ export const totalesPorMoneda = (filas, monedaDe) => filas.reduce((acc, x) => {
   acc[m] = (acc[m] || 0) + x.valor;
   return acc;
 }, {});
+
+// Totales de un grupo separados por clase y moneda: { ingreso: {COP: n}, gasto: {...}, traslado: {...} }
+// más cuántos registros quedaron fuera (neutros y pendientes), para no mezclar entradas con salidas.
+export const resumenPorClase = (filas, monedaDe) => filas.reduce((acc, x) => {
+  const c = claseMovimiento(x);
+  if (c === 'neutro' || c === 'pendiente') { acc.sinSumar += 1; return acc; }
+  const m = monedaDe(x);
+  acc[c][m] = (acc[c][m] || 0) + x.valor;
+  return acc;
+}, { ingreso: {}, gasto: {}, traslado: {}, sinSumar: 0 });
 
 export const tipoArchivo = (nombre) => {
   const ext = String(nombre || '').split('.').pop().toLowerCase();
