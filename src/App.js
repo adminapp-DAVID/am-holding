@@ -594,6 +594,9 @@ const App = () => {
   const cecos = cecosDB;
   const cecosGasto = cecosDB.filter(c => c.tipo === 'Gasto' && c.activo !== false).sort((a, b) => a.codigo.localeCompare(b.codigo));
   const cecosIngreso = cecosDB.filter(c => c.tipo === 'Ingreso' && c.activo !== false).sort((a, b) => a.codigo.localeCompare(b.codigo));
+  // ¿El código está en la lista de CECOs ACTIVOS de ese tipo? (un valor que no está entre las
+  // opciones de un <select> no se ve, pero se guardaría igual).
+  const cecoActivoEn = (codigo, lista) => !!codigo && lista.some(c => c.codigo === codigo);
   const CECO_TRASLADO_FIJO = 'CEIN-003-ACPT';
   // Traslado tenía un único código fijo (CEIN-003-ACPT, "Traslado Recibido") sin desplegable.
   // Desde esta sesión, la persona elige entre los CECOs de la categoría "Traslado" (creados
@@ -691,8 +694,8 @@ const App = () => {
   const [cargandoIngresos, setCargandoIngresos] = useState(true);
   const [guardandoGasto, setGuardandoGasto] = useState(false);
   const [guardandoIngreso, setGuardandoIngreso] = useState(false);
-  const [newGasto, setNewGasto] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Gasto', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: 'CECO-001-GF', cuenta: '', detalle: '', valor: '', valorDestino: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuentaSalida: '', cuentaDestino: '', cuentaDestinoExternaNumero: '', cuentaDestinoExternaDetalle: '', soportes: [], presupuestoItemId: '', aplicarDeduccion: true, moneda: 'COP', terceroId: '', terceroNombre: '', terceroDni: '', terceroTipoDocumento: '', terceroPaisOrigen: '', terceroBanco: '', terceroCodigoBanco: '', terceroTipoCuenta: '', terceroNumeroCuenta: '', guardarTercero: true, actualizarTercero: false });
-  const [newIngreso, setNewIngreso] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Ingreso', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: 'CEIN-001-ING', detalle: '', valor: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuenta: '', soportes: [] });
+  const [newGasto, setNewGasto] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Gasto', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: '', cuenta: '', detalle: '', valor: '', valorDestino: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuentaSalida: '', cuentaDestino: '', cuentaDestinoExternaNumero: '', cuentaDestinoExternaDetalle: '', soportes: [], presupuestoItemId: '', aplicarDeduccion: true, moneda: 'COP', terceroId: '', terceroNombre: '', terceroDni: '', terceroTipoDocumento: '', terceroPaisOrigen: '', terceroBanco: '', terceroCodigoBanco: '', terceroTipoCuenta: '', terceroNumeroCuenta: '', guardarTercero: true, actualizarTercero: false });
+  const [newIngreso, setNewIngreso] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Ingreso', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: '', detalle: '', valor: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuenta: '', soportes: [] });
   // Subir un soporte sobreviniente (o varios) a un Gasto/Ingreso YA guardado, directo desde la
   // fila del Historial — sin reabrir el formulario ni tocar el resto del registro. `id` guarda
   // sobre qué fila del Historial está abierto el selector de archivos ahora mismo.
@@ -871,7 +874,7 @@ const App = () => {
   const deduccionVacia = { presupuestoItemId: '', tipo: 'Préstamo', valorCuota: '', saldoTotal: '', fechaInicio: new Date().toISOString().split('T')[0], observaciones: '', activo: true };
   const [newDeduccion, setNewDeduccion] = useState(deduccionVacia);
   const [editingDeduccionId, setEditingDeduccionId] = useState(null);
-  const [newPresupuestoItem, setNewPresupuestoItem] = useState({ empresa: 'AM SPORTS GROUP SAS', ceco: 'CECO-001-GF', nombre: '', valorMensual: '', diaLimitePago: '', activo: true, responsableId: '', tipo: '', formaPago: '', terceroId: '' });
+  const [newPresupuestoItem, setNewPresupuestoItem] = useState({ empresa: 'AM SPORTS GROUP SAS', ceco: '', nombre: '', valorMensual: '', diaLimitePago: '', activo: true, responsableId: '', tipo: '', formaPago: '', terceroId: '' });
   // Si tiene valor, el formulario de arriba de "Gestión de Conceptos" está editando ESTE
   // concepto (en vez de crear uno nuevo) — mismo patrón que editingDeduccionId.
   const [editingPresupuestoItemId, setEditingPresupuestoItemId] = useState(null);
@@ -880,7 +883,7 @@ const App = () => {
   const [seleccionPresupuestoPendientes, setSeleccionPresupuestoPendientes] = useState([]);
   const [confirmarPagoLotePresupuesto, setConfirmarPagoLotePresupuesto] = useState(null);
   const [guardandoPagoLotePresupuesto, setGuardandoPagoLotePresupuesto] = useState(false);
-  const [newPresupuestoAnual, setNewPresupuestoAnual] = useState({ empresa: 'AM SPORTS GROUP SAS', ceco: 'CECO-001-GF', anio: new Date().getFullYear(), valorAnual: '' });
+  const [newPresupuestoAnual, setNewPresupuestoAnual] = useState({ empresa: 'AM SPORTS GROUP SAS', ceco: '', anio: new Date().getFullYear(), valorAnual: '' });
   const [presupuestoTab, setPresupuestoTab] = useState('mensual');
   const [filtroPresupuesto, setFiltroPresupuesto] = useState({ empresa: 'AM SPORTS GROUP SAS', mes: new Date().getMonth() + 1, anio: new Date().getFullYear() });
   // Filtro extra SOLO de la tabla Mensual (Pagado/Pendiente) — acorta la lista sin tocar el
@@ -5182,6 +5185,10 @@ const App = () => {
   };
 
   const handleAddGasto = async () => {
+    if (!cecoActivoEn(newGasto.ceco, newGasto.tipo === 'Traslado' ? cecosTraslado : cecosGasto)) {
+      alert('Elige un CECO activo (los inactivos en Gestión de CECOs no se pueden usar).');
+      return;
+    }
     if (!newGasto.detalle || !newGasto.valor) {
       alert('Detalle y valor son obligatorios');
       return;
@@ -5414,7 +5421,7 @@ const App = () => {
         tipo: 'Gasto',
         empresa: 'AM SPORTS GROUP SAS',
         responsable: '',
-        ceco: 'CECO-001-GF',
+        ceco: '',
         cuenta: '',
         detalle: '',
         valor: '',
@@ -5453,6 +5460,10 @@ const App = () => {
   };
 
   const handleAddIngreso = async () => {
+    if (!cecoActivoEn(newIngreso.ceco, cecosIngreso)) {
+      alert('Elige un CEIN activo (los inactivos en Gestión de CECOs no se pueden usar).');
+      return;
+    }
     if (!newIngreso.detalle || !newIngreso.valor) {
       alert('Detalle y valor son obligatorios');
       return;
@@ -5507,7 +5518,7 @@ const App = () => {
         tipo: 'Ingreso',
         empresa: 'AM SPORTS GROUP SAS',
         responsable: '',
-        ceco: 'CEIN-001-ING',
+        ceco: '',
         detalle: '',
         valor: '',
         categoria: '',
@@ -5791,6 +5802,10 @@ const App = () => {
   // crear uno nuevo. Ojo: "activo" NO se toca acá — sigue siendo la casilla de la tabla, para
   // no reactivar/desactivar un concepto por accidente solo por editar sus demás datos.
   const handleAddPresupuestoItem = async () => {
+    if (!cecoActivoEn(newPresupuestoItem.ceco, cecosGasto)) {
+      alert('Elige un CECO activo.');
+      return;
+    }
     if (!newPresupuestoItem.nombre || !newPresupuestoItem.valorMensual) {
       alert('Nombre/Concepto y valor mensual son obligatorios');
       return;
@@ -6664,6 +6679,10 @@ const App = () => {
   };
 
   const handleAddPresupuestoAnual = async () => {
+    if (!cecoActivoEn(newPresupuestoAnual.ceco, cecosGasto)) {
+      alert('Elige un CECO activo.');
+      return;
+    }
     if (!newPresupuestoAnual.valorAnual || parsearMonto(newPresupuestoAnual.valorAnual) <= 0) {
       alert('El valor anual es obligatorio y debe ser mayor a cero');
       return;
@@ -10322,6 +10341,7 @@ const App = () => {
                 {(newGasto.tipo === 'Gasto' || newGasto.tipo === 'Pago a Tercero') && (
                   <CampoUI label="CECO" htmlFor="fin-ceco">
                     <Select id="fin-ceco" value={newGasto.ceco} onChange={(e) => setNewGasto({...newGasto, ceco: e.target.value})}>
+                      <option value="">Seleccionar</option>
                       {cecosGasto.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo}</option>)}
                     </Select>
                   </CampoUI>
@@ -10330,6 +10350,7 @@ const App = () => {
                 {newGasto.tipo === 'Ingreso' && (
                   <CampoUI label="CEIN (origen)" htmlFor="fin-cein">
                     <Select id="fin-cein" value={newIngreso.ceco} onChange={(e) => setNewIngreso({...newIngreso, ceco: e.target.value})}>
+                      <option value="">Seleccionar</option>
                       {cecosIngreso.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo}</option>)}
                     </Select>
                   </CampoUI>
@@ -11780,6 +11801,7 @@ const App = () => {
                           </CampoUI>
                           <CampoUI label="CECO" htmlFor="pc-ceco">
                             <Select id="pc-ceco" value={newPresupuestoItem.ceco} onChange={(e) => setNewPresupuestoItem({...newPresupuestoItem, ceco: e.target.value})}>
+                              <option value="">Seleccionar</option>
                               {cecosGasto.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
                             </Select>
                           </CampoUI>
@@ -11899,6 +11921,7 @@ const App = () => {
                           </CampoUI>
                           <CampoUI label="CECO" htmlFor="pa-ceco">
                             <Select id="pa-ceco" value={newPresupuestoAnual.ceco} onChange={(e) => setNewPresupuestoAnual({...newPresupuestoAnual, ceco: e.target.value})}>
+                              <option value="">Seleccionar</option>
                               {cecosGasto.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
                             </Select>
                           </CampoUI>
