@@ -23,7 +23,7 @@ const tieneValor = (v) => v !== null && v !== undefined && v !== '';
 // → { rows, moneda, monedaFila, nombreArchivo, tipo, etiqueta } (mismo formato que el Excel de
 // solicitudes, para el visor). monedaFila: moneda de cada fila con valor (la entrada puede ir en
 // otra moneda).
-export const construirExcelTraslado = (t, { getMoneda = () => 'COP', nits = {}, cecoNombre = '' } = {}) => {
+export const construirExcelTraslado = (t, { getMoneda = () => 'COP', nits = {}, cecoNombre = '', cecoDestinoNombre = '' } = {}) => {
   const dest = destinoTraslado(t.cuentaDestino, t.empresa);
   const monedaSalida = getMoneda(t.empresa);
   const monedaEntrada = dest.externa ? monedaSalida : getMoneda(dest.empresa);
@@ -56,7 +56,12 @@ export const construirExcelTraslado = (t, { getMoneda = () => 'COP', nits = {}, 
   }
   conMoneda([`Valor entrada (${monedaEntrada})`, valorEntrada], monedaEntrada);
   rows.push([]);
-  rows.push(['CECO', [t.ceco, cecoNombre].filter(Boolean).join(' — ')]);
+  if (t.cecoDestino && t.cecoDestino !== t.ceco) {
+    rows.push(['CECO salida', [t.ceco, cecoNombre].filter(Boolean).join(' — ')]);
+    rows.push(['CECO entrada', [t.cecoDestino, cecoDestinoNombre].filter(Boolean).join(' — ')]);
+  } else {
+    rows.push(['CECO', [t.ceco, cecoNombre].filter(Boolean).join(' — ')]);
+  }
   rows.push(['Detalle/Descripción', t.detalle || '']);
   rows.push(['Observaciones', t.observaciones || '']);
 

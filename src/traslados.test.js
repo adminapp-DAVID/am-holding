@@ -32,3 +32,14 @@ describe('construirExcelTraslado', () => {
     expect(x.rows).toContainEqual(['Detalle de la cuenta', 'Banco Y']);
   });
 });
+
+describe('construirExcelTraslado con dos CECOs', () => {
+  it('muestra CECO salida y CECO entrada cuando son distintos', () => {
+    const { construirExcelTraslado } = require('./traslados');
+    const t = { tipo: 'Traslado', fecha: '2026-12-03', empresa: 'PRONOVA CAPITAL SAS', cuentaSalida: 'CUENTA BANCOLOMBIA', cuentaDestino: 'AM SPORTS GROUP SAS: CUENTA BANCOLOMBIA', valor: 1000, ceco: 'CECO-008-CCPT', cecoDestino: 'CEIN-003-ACPT', detalle: 'x' };
+    const { rows } = construirExcelTraslado(t, { cecoNombre: 'Cargo', cecoDestinoNombre: 'Abono' });
+    const planas = rows.map(f => f.join('|'));
+    expect(planas).toContain('CECO salida|CECO-008-CCPT — Cargo');
+    expect(planas).toContain('CECO entrada|CEIN-003-ACPT — Abono');
+  });
+});

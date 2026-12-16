@@ -606,6 +606,11 @@ const App = () => {
     ...cecosDB.filter(c => c.tipo === 'Traslado' && c.activo !== false),
     ...cecosDB.filter(c => c.codigo === CECO_TRASLADO_FIJO && c.tipo !== 'Traslado'),
   ].sort((a, b) => a.codigo.localeCompare(b.codigo));
+  // Un Traslado lleva dos CECOs: el de SALIDA (CECOs de Traslado o de Gasto, p. ej. CECO-008-CCPT)
+  // y el de ENTRADA (de Traslado o de Ingreso, p. ej. CEIN-003-ACPT). Solo activos.
+  const unirCecos = (...listas) => [...new Map(listas.flat().map(c => [c.codigo, c])).values()].sort((a, b) => a.codigo.localeCompare(b.codigo));
+  const cecosTrasladoSalida = unirCecos(cecosTraslado, cecosGasto);
+  const cecosTrasladoEntrada = unirCecos(cecosTraslado, cecosIngreso);
   // MI PERFIL — autoedición para cualquier rol. "miPerfil" se deriva de usuariosDB (que ya
   // trae solo la propia fila para roles no admin, gracias a la política RLS "cualquiera ve su
   // propia fila"); "miPerfilForm" es el borrador editable antes de guardar.
@@ -694,7 +699,7 @@ const App = () => {
   const [cargandoIngresos, setCargandoIngresos] = useState(true);
   const [guardandoGasto, setGuardandoGasto] = useState(false);
   const [guardandoIngreso, setGuardandoIngreso] = useState(false);
-  const [newGasto, setNewGasto] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Gasto', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: '', cuenta: '', detalle: '', valor: '', valorDestino: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuentaSalida: '', cuentaDestino: '', cuentaDestinoExternaNumero: '', cuentaDestinoExternaDetalle: '', soportes: [], presupuestoItemId: '', aplicarDeduccion: true, moneda: 'COP', terceroId: '', terceroNombre: '', terceroDni: '', terceroTipoDocumento: '', terceroPaisOrigen: '', terceroBanco: '', terceroCodigoBanco: '', terceroTipoCuenta: '', terceroNumeroCuenta: '', guardarTercero: true, actualizarTercero: false });
+  const [newGasto, setNewGasto] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Gasto', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: '', cecoDestino: '', cuenta: '', detalle: '', valor: '', valorDestino: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuentaSalida: '', cuentaDestino: '', cuentaDestinoExternaNumero: '', cuentaDestinoExternaDetalle: '', soportes: [], presupuestoItemId: '', aplicarDeduccion: true, moneda: 'COP', terceroId: '', terceroNombre: '', terceroDni: '', terceroTipoDocumento: '', terceroPaisOrigen: '', terceroBanco: '', terceroCodigoBanco: '', terceroTipoCuenta: '', terceroNumeroCuenta: '', guardarTercero: true, actualizarTercero: false });
   const [newIngreso, setNewIngreso] = useState({ fecha: new Date().toISOString().split('T')[0], tipo: 'Ingreso', empresa: 'AM SPORTS GROUP SAS', responsable: '', ceco: '', detalle: '', valor: '', categoria: '', estado: 'Pagado', observaciones: '', linkSoporte: '', cuenta: '', soportes: [] });
   // Subir un soporte sobreviniente (o varios) a un Gasto/Ingreso YA guardado, directo desde la
   // fila del Historial — sin reabrir el formulario ni tocar el resto del registro. `id` guarda
@@ -2011,6 +2016,8 @@ const App = () => {
     // en el render, que sí es legible por cualquier rol autenticado (ver historial de Finanzas).
     responsableId: row.responsable_id || '',
     ceco: row.cecos?.codigo || '',
+    // Traslado: CECO del lado de entrada (vacío = el mismo de la salida).
+    cecoDestino: row.ceco_destino || '',
     cuenta: row.cuenta || '',
     cuentaSalida: row.cuenta_salida || '',
     cuentaDestino: row.cuenta_destino || '',
@@ -2043,7 +2050,7 @@ const App = () => {
     setCargandoGastos(true);
     const { data, error } = await traerTodas(() => supabase
       .from('gastos')
-      .select('id, created_at, fecha, tipo, cuenta, cuenta_salida, cuenta_destino, detalle, valor, valor_destino, valor_bruto, deduccion_aplicada, categoria, estado, observaciones, presupuesto_item_id, soporte_drive_link, responsable_id, moneda_pago, tercero_info, tercero_id, solicitud_origen_id, lote_pago_id, neutro, empresas ( nombre ), usuarios ( nombre ), cecos ( codigo )')
+      .select('id, created_at, fecha, tipo, cuenta, cuenta_salida, cuenta_destino, detalle, valor, valor_destino, valor_bruto, deduccion_aplicada, categoria, estado, observaciones, presupuesto_item_id, soporte_drive_link, responsable_id, moneda_pago, tercero_info, tercero_id, solicitud_origen_id, lote_pago_id, neutro, ceco_destino, empresas ( nombre ), usuarios ( nombre ), cecos ( codigo )')
       .order('fecha', { ascending: false })
       .order('id'));
     if (error) {
@@ -4281,7 +4288,7 @@ const App = () => {
     // "entrada" del historial trae empresa/valor del destino; el Excel se arma con el registro real.
     if (r && r.tipo === 'Traslado') {
       const t = gastosUsuario.find(g => g.id === r.id) || r;
-      const excel = construirExcelTraslado(t, { getMoneda, nits: NIT_EMPRESAS, cecoNombre: cecosDB.find(c => c.codigo === t.ceco)?.nombre || '' });
+      const excel = construirExcelTraslado(t, { getMoneda, nits: NIT_EMPRESAS, cecoNombre: cecosDB.find(c => c.codigo === t.ceco)?.nombre || '', cecoDestinoNombre: cecosDB.find(c => c.codigo === t.cecoDestino)?.nombre || '' });
       return [{ id: 'excel-traslado', nombre_original: excel.nombreArchivo, excel }];
     }
     if (r && (r.tipo === 'Pago a Tercero' || r.terceroInfo)) {
@@ -5185,8 +5192,12 @@ const App = () => {
   };
 
   const handleAddGasto = async () => {
-    if (!cecoActivoEn(newGasto.ceco, newGasto.tipo === 'Traslado' ? cecosTraslado : cecosGasto)) {
+    if (!cecoActivoEn(newGasto.ceco, newGasto.tipo === 'Traslado' ? cecosTrasladoSalida : cecosGasto)) {
       alert('Elige un CECO activo (los inactivos en Gestión de CECOs no se pueden usar).');
+      return;
+    }
+    if (newGasto.tipo === 'Traslado' && newGasto.cecoDestino && !cecoActivoEn(newGasto.cecoDestino, cecosTrasladoEntrada)) {
+      alert('El CECO de entrada debe ser un CECO activo.');
       return;
     }
     if (!newGasto.detalle || !newGasto.valor) {
@@ -5359,6 +5370,7 @@ const App = () => {
         cuenta: newGasto.cuenta || null,
         cuenta_salida: newGasto.cuentaSalida || null,
         cuenta_destino: cuentaDestinoFinal,
+        ceco_destino: newGasto.tipo === 'Traslado' ? (newGasto.cecoDestino || null) : null,
         detalle: newGasto.detalle,
         valor: valorFinal,
         valor_destino: valorDestinoFinal,
@@ -5422,6 +5434,7 @@ const App = () => {
         empresa: 'AM SPORTS GROUP SAS',
         responsable: '',
         ceco: '',
+        cecoDestino: '',
         cuenta: '',
         detalle: '',
         valor: '',
@@ -5672,7 +5685,7 @@ const App = () => {
   const [editandoConceptoFinanzas, setEditandoConceptoFinanzas] = useState(null); // { tabla, id, texto, fecha, ceco, valor, valorDestino }
   const [guardandoConceptoFinanzas, setGuardandoConceptoFinanzas] = useState(false);
   const handleGuardarConceptoFinanzas = async () => {
-    const { tabla, id, texto, fecha, ceco, valor: valorTexto, valorDestino: valorDestinoTexto, tieneValorDestino, permiteNeutro, neutro, moneda, monedaOriginal, permiteVinculo, presupuestoItemId, presupuestoItemIdOriginal, permiteEmpresa, empresa, empresaOriginal, cuenta, cuentaOriginal, solicitudOrigenId, permiteEmpresaTraslado, cuentaSalida, cuentaSalidaOriginal, destinoExterno, empresaDestino, empresaDestinoOriginal, cuentaDestinoNombre, cuentaDestinoNombreOriginal, permiteColaborador, responsableId, responsableIdOriginal } = editandoConceptoFinanzas || {};
+    const { tabla, id, texto, fecha, ceco, valor: valorTexto, valorDestino: valorDestinoTexto, tieneValorDestino, permiteNeutro, neutro, moneda, monedaOriginal, permiteVinculo, presupuestoItemId, presupuestoItemIdOriginal, permiteEmpresa, empresa, empresaOriginal, cuenta, cuentaOriginal, solicitudOrigenId, permiteEmpresaTraslado, cuentaSalida, cuentaSalidaOriginal, destinoExterno, empresaDestino, empresaDestinoOriginal, cuentaDestinoNombre, cuentaDestinoNombreOriginal, permiteColaborador, responsableId, responsableIdOriginal, esTraslado: editaTraslado, cecoDestino } = editandoConceptoFinanzas || {};
     // Moneda real del pago (solo Gastos): Neutro siempre queda en COP; si no, se guarda la elegida
     // en el editor, pero solo cuando cambió — para no escribir moneda_pago en registros que nunca la tuvieron.
     const monedaFinal = permiteNeutro ? (neutro ? 'COP' : moneda) : null;
@@ -5728,7 +5741,7 @@ const App = () => {
       const cambiaVinculo = !!permiteVinculo && (presupuestoItemId || '') !== (presupuestoItemIdOriginal || '');
       const conceptoVinculo = cambiaVinculo && presupuestoItemId ? presupuestoItems.find(p => p.id === presupuestoItemId) : null;
       const vinculoPatch = cambiaVinculo ? { presupuesto_item_id: presupuestoItemId || null, ...(conceptoVinculo?.responsableId ? { responsable_id: conceptoVinculo.responsableId } : {}) } : {};
-      const { data, error } = await supabase.from(tabla).update({ detalle, fecha, ceco_id: cecoId, valor, ...(tieneValorDestino ? { valor_destino: valorDestino } : {}), ...(permiteNeutro ? { neutro: !!neutro } : {}), ...(cambiaMoneda ? { moneda_pago: monedaFinal } : {}), ...vinculoPatch, ...empresaPatch, ...(cambiaColaborador ? { responsable_id: responsableId || null } : {}) }).eq('id', id).select('id');
+      const { data, error } = await supabase.from(tabla).update({ detalle, fecha, ceco_id: cecoId, valor, ...(tieneValorDestino ? { valor_destino: valorDestino } : {}), ...(permiteNeutro ? { neutro: !!neutro } : {}), ...(cambiaMoneda ? { moneda_pago: monedaFinal } : {}), ...vinculoPatch, ...empresaPatch, ...(cambiaColaborador ? { responsable_id: responsableId || null } : {}), ...(editaTraslado ? { ceco_destino: cecoDestino || null } : {}) }).eq('id', id).select('id');
       if (error) { alert('❌ No se pudo guardar: ' + error.message); return; }
       if (!data || data.length === 0) { alert('❌ No se pudo guardar: tu rol no tiene permiso para editar este registro.'); return; }
       // La solicitud de origen queda con la misma empresa que pagó (si se cambió aquí).
@@ -5741,7 +5754,8 @@ const App = () => {
       const cambios = { ...(cambiaEmpresa ? { empresa, cuenta } : {}),
         ...(cambiaColaborador ? { responsableId: responsableId || '', responsable: nombreColab, responsableNombre: nombreColab } : {}),
         ...(cambiaTraslado ? { empresa, cuentaSalida, ...(destinoExterno ? {} : { cuentaDestino: `${empresaDestino}: ${cuentaDestinoNombre}` }), ...(tieneValorDestino ? {} : { valorDestino: null }) } : {}), detalle, fecha, ceco, valor, ...(tieneValorDestino ? { valorDestino } : {}), ...(permiteNeutro ? { neutro: !!neutro } : {}), ...(cambiaMoneda ? { moneda: monedaFinal } : {}), ...(cambiaVinculo ? { presupuestoItemId: presupuestoItemId || null, ...(conceptoVinculo?.responsableId ? { responsableId: conceptoVinculo.responsableId } : {}) } : {}),
-        ...(cambiaColaborador ? { responsableId: responsableId || '' } : {}) };
+        ...(cambiaColaborador ? { responsableId: responsableId || '' } : {}),
+        ...(editaTraslado ? { cecoDestino: cecoDestino || '' } : {}) };
       if (tabla === 'ingresos') setIngresos(prev => prev.map(i => (i.id === id ? { ...i, ...cambios } : i)));
       else setGastos(prev => prev.map(g => (g.id === id ? { ...g, ...cambios } : g)));
       setEditandoConceptoFinanzas(null);
@@ -7179,11 +7193,12 @@ const App = () => {
   // quien vaya a convertir un extracto bancario (a mano, o pidiéndole a Claude que lo haga) para
   // que sepa exactamente en qué formato dejar el resultado antes de subirlo.
   const handleDescargarPlantillaImportacion = () => {
-    const encabezados = ['Movimiento', 'Fecha', 'Empresa', 'Responsable', 'CECO', 'Cuenta', 'Cuenta Salida', 'Cuenta Destino', 'Detalle', 'Valor', 'Valor Destino', 'Categoria', 'Estado', 'Observaciones', 'Soporte (link)'];
+    const encabezados = ['Movimiento', 'Fecha', 'Empresa', 'Responsable', 'CECO', 'Cuenta', 'Cuenta Salida', 'Cuenta Destino', 'Detalle', 'Valor', 'Valor Destino', 'Categoria', 'Estado', 'Observaciones', 'Soporte (link)', 'CECO Destino'];
     const ejemplos = [
-      ['Gasto', '2026-01-15', 'AM SPORTS GROUP SAS', '', '', 'Bancolombia Ahorros', '', '', 'Pago proveedor X', 350000, '', 'Operativo', 'Pendiente', '', 'https://drive.google.com/file/d/EJEMPLO/view'],
-      ['Ingreso', '2026-01-16', 'AM SPORTS GROUP SAS', '', '', 'Bancolombia Ahorros', '', '', 'Pago cliente Y', 1200000, '', 'Ventas', 'Pendiente', '', ''],
-      ['Traslado', '2026-01-17', 'ARKO', '', '', '', 'Cuenta USD ARKO', 'AM SPORTS GROUP SAS: Bancolombia Ahorros', 'Traslado de fondos', 500, 2000000, '', 'Pendiente', '', '']
+      ['Gasto', '2026-01-15', 'AM SPORTS GROUP SAS', '', '', 'Bancolombia Ahorros', '', '', 'Pago proveedor X', 350000, '', 'Operativo', 'Pagado', '', 'https://drive.google.com/file/d/EJEMPLO/view', ''],
+      ['Ingreso', '2026-01-16', 'AM SPORTS GROUP SAS', '', '', 'Bancolombia Ahorros', '', '', 'Pago cliente Y', 1200000, '', 'Ventas', 'Pagado', '', '', ''],
+      // Traslado: CECO = el de la salida; "CECO Destino" (opcional) = el de la entrada.
+      ['Traslado', '2026-01-17', 'ARKO', '', 'CECO-008-CCPT', '', 'Cuenta USD ARKO', 'AM SPORTS GROUP SAS: Bancolombia Ahorros', 'Traslado de fondos', 500, 2000000, '', 'Pagado', '', '', 'CEIN-003-ACPT']
     ];
     const ws = XLSX.utils.aoa_to_sheet([encabezados, ...ejemplos]);
     ws['!cols'] = encabezados.map(() => ({ wch: 20 }));
@@ -7290,9 +7305,14 @@ const App = () => {
           if (cecoCodigo && !cecosDB.some(c => c.codigo === cecoCodigo)) {
             errores.push(`Fila ${numFila}: el CECO "${cecoCodigo}" no existe en el catálogo — déjalo vacío o corrige el código exacto`);
           }
+          // Solo Traslados: CECO del lado de entrada (opcional; vacío = el mismo de la salida).
+          const cecoDestinoCodigo = movimientoNorm === 'Traslado' ? String(fila['CECO Destino'] || '').trim() : '';
+          if (cecoDestinoCodigo && !cecosDB.some(c => c.codigo === cecoDestinoCodigo)) {
+            errores.push(`Fila ${numFila}: el CECO Destino "${cecoDestinoCodigo}" no existe en el catálogo`);
+          }
 
           return {
-            numFila, movimiento: movimientoNorm, fecha, empresa, responsableNombre, cecoCodigo,
+            numFila, movimiento: movimientoNorm, fecha, empresa, responsableNombre, cecoCodigo, cecoDestinoCodigo,
             cuenta: String(fila['Cuenta'] || '').trim() || null,
             cuentaSalida: String(fila['Cuenta Salida'] || '').trim() || null,
             cuentaDestino: String(fila['Cuenta Destino'] || '').trim() || null,
@@ -7345,6 +7365,7 @@ const App = () => {
             filasGastos.push({
               fecha: f.fecha, tipo: f.movimiento, empresa_id: empresaId, responsable_id: responsableId,
               ceco_id: cecoId, cuenta: f.cuenta, cuenta_salida: f.cuentaSalida, cuenta_destino: f.cuentaDestino,
+              ...(f.cecoDestinoCodigo ? { ceco_destino: f.cecoDestinoCodigo } : {}),
               detalle: f.detalle, valor: f.valor, valor_destino: f.valorDestino, valor_bruto: null,
               deduccion_aplicada: null, categoria: f.categoria, estado: f.estado,
               observaciones: f.observaciones, presupuesto_item_id: null, soporte_drive_link: f.soporteLink
@@ -7477,7 +7498,7 @@ const App = () => {
         : g.valor;
       return [
         { ...g, _origen: 'gasto', _ladoTraslado: 'salida', _empresaOrigen: g.empresa, empresa: g.empresa, cuenta: g.cuentaSalida },
-        { ...g, _origen: 'gasto', _ladoTraslado: 'entrada', _empresaOrigen: g.empresa, empresa: empresaDestino, cuenta: cuentaDestinoNombre, valor: valorEntrada },
+        { ...g, _origen: 'gasto', _ladoTraslado: 'entrada', _empresaOrigen: g.empresa, ceco: g.cecoDestino || g.ceco, empresa: empresaDestino, cuenta: cuentaDestinoNombre, valor: valorEntrada },
       ];
     }),
     ...ingresosUsuario.map(i => ({ ...i, tipo: 'Ingreso', _origen: 'ingreso' })),
@@ -10359,12 +10380,20 @@ const App = () => {
                 {/* Traslado elige su propio CECO, de la categoría "Traslado" en Gestión de CECOs
                     (antes quedaba fijo siempre en CEIN-003-ACPT, ahora se deja como una opción más). */}
                 {newGasto.tipo === 'Traslado' && (
-                  <CampoUI label="CECO" htmlFor="fin-ceco-traslado">
+                  <>
+                  <CampoUI label="CECO salida" htmlFor="fin-ceco-traslado">
                     <Select id="fin-ceco-traslado" value={newGasto.ceco} onChange={(e) => setNewGasto({...newGasto, ceco: e.target.value})}>
                       <option value="">Seleccionar</option>
-                      {cecosTraslado.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
+                      {cecosTrasladoSalida.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
                     </Select>
                   </CampoUI>
+                  <CampoUI label="CECO entrada" htmlFor="fin-ceco-traslado-entrada">
+                    <Select id="fin-ceco-traslado-entrada" value={newGasto.cecoDestino} onChange={(e) => setNewGasto({...newGasto, cecoDestino: e.target.value})}>
+                      <option value="">El mismo de la salida</option>
+                      {cecosTrasladoEntrada.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
+                    </Select>
+                  </CampoUI>
+                  </>
                 )}
               </div>
 
@@ -10864,6 +10893,15 @@ const App = () => {
                                     {editandoConceptoFinanzas.opcionesCeco.map(c => <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.nombre}</option>)}
                                   </Select>
                                 </div>
+                                {editandoConceptoFinanzas.esTraslado && (
+                                  <div className="w-auto max-w-[180px]">
+                                    <Select value={editandoConceptoFinanzas.cecoDestino} onChange={(e) => setEditandoConceptoFinanzas({ ...editandoConceptoFinanzas, cecoDestino: e.target.value })} title="CECO de entrada (vacío = el mismo de la salida)" aria-label="CECO entrada" className="h-8 border-primary text-xs">
+                                      <option value="">Entrada: mismo CECO</option>
+                                      {editandoConceptoFinanzas.cecoDestino && !editandoConceptoFinanzas.opcionesCecoDestino.some(c => c.codigo === editandoConceptoFinanzas.cecoDestino) && <option value={editandoConceptoFinanzas.cecoDestino}>{editandoConceptoFinanzas.cecoDestino}</option>}
+                                      {editandoConceptoFinanzas.opcionesCecoDestino.map(c => <option key={c.codigo} value={c.codigo}>Entrada: {c.codigo} — {c.nombre}</option>)}
+                                    </Select>
+                                  </div>
+                                )}
                                 {editandoConceptoFinanzas.permiteNeutro && (
                                   <div className="w-[84px]">
                                     <Select value={editandoConceptoFinanzas.neutro ? 'COP' : editandoConceptoFinanzas.moneda} disabled={!!editandoConceptoFinanzas.neutro} onChange={(e) => setEditandoConceptoFinanzas({ ...editandoConceptoFinanzas, moneda: e.target.value })} title="Moneda en que realmente se pagó (si la cambias, corrige también el valor)" aria-label="Moneda" className="h-8 border-primary text-xs">
@@ -10910,7 +10948,7 @@ const App = () => {
                               <div className="flex items-start gap-1">
                                 <div><TextoResumido texto={r.detalle} /></div>
                                 {puedeEditarConceptoFinanzas && (
-                                  <Button variant="ghost" size="icon" onClick={() => setEditandoConceptoFinanzas({ tabla: esIngreso ? 'ingresos' : 'gastos', id: r.id, texto: r.detalle || '', fecha: r.fecha || '', ceco: r.ceco || '', valor: String((esIngreso ? r : (gastos.find(g => g.id === r.id) || r)).valor ?? ''), tieneValorDestino: esTraslado && r.valorDestino != null, permiteNeutro: !esIngreso && !esTraslado, neutro: !!r.neutro, permiteVinculo: esGasto && (user.rol === 'Administrador' || user.rol === 'Coordinadora Administrativa'), empresa: r.empresa, permiteEmpresa: !esTraslado && canApprove, empresaOriginal: r.empresa || '', permiteColaborador: canApprove, responsableId: r.responsableId || '', responsableIdOriginal: r.responsableId || '', ...(esTraslado && canApprove ? (() => { const g0 = gastos.find(g => g.id === r.id) || r; const d0 = destinoTraslado(g0.cuentaDestino, g0.empresa); return { permiteEmpresaTraslado: true, empresa: g0.empresa || '', empresaOriginal: g0.empresa || '', cuentaSalida: g0.cuentaSalida || '', cuentaSalidaOriginal: g0.cuentaSalida || '', destinoExterno: d0.externa, empresaDestino: d0.empresa, empresaDestinoOriginal: d0.empresa, cuentaDestinoNombre: d0.cuenta, cuentaDestinoNombreOriginal: d0.cuenta, valor: String(g0.valor ?? ''), valorDestino: String(g0.valorDestino ?? '') }; })() : {}), cuenta: r.cuenta || '', cuentaOriginal: r.cuenta || '', solicitudOrigenId: r.solicitudOrigenId || '', presupuestoItemId: r.presupuestoItemId || '', presupuestoItemIdOriginal: r.presupuestoItemId || '', moneda: r.moneda || getMoneda(r.empresa), monedaOriginal: r.moneda || getMoneda(r.empresa), valorDestino: String(r.valorDestino ?? ''), opcionesCeco: esIngreso ? cecosIngreso : (esTraslado ? cecosTraslado : cecosGasto) })} title="Editar fecha, CECO, valor y concepto (solo en Finanzas)" aria-label="Editar" className="size-7 shrink-0 text-[#6C63D1]"><Pencil size={14} /></Button>
+                                  <Button variant="ghost" size="icon" onClick={() => setEditandoConceptoFinanzas({ tabla: esIngreso ? 'ingresos' : 'gastos', id: r.id, texto: r.detalle || '', fecha: r.fecha || '', ceco: r.ceco || '', valor: String((esIngreso ? r : (gastos.find(g => g.id === r.id) || r)).valor ?? ''), tieneValorDestino: esTraslado && r.valorDestino != null, permiteNeutro: !esIngreso && !esTraslado, neutro: !!r.neutro, permiteVinculo: esGasto && (user.rol === 'Administrador' || user.rol === 'Coordinadora Administrativa'), empresa: r.empresa, permiteEmpresa: !esTraslado && canApprove, empresaOriginal: r.empresa || '', permiteColaborador: canApprove, responsableId: r.responsableId || '', responsableIdOriginal: r.responsableId || '', ...(esTraslado && canApprove ? (() => { const g0 = gastos.find(g => g.id === r.id) || r; const d0 = destinoTraslado(g0.cuentaDestino, g0.empresa); return { permiteEmpresaTraslado: true, empresa: g0.empresa || '', empresaOriginal: g0.empresa || '', cuentaSalida: g0.cuentaSalida || '', cuentaSalidaOriginal: g0.cuentaSalida || '', destinoExterno: d0.externa, empresaDestino: d0.empresa, empresaDestinoOriginal: d0.empresa, cuentaDestinoNombre: d0.cuenta, cuentaDestinoNombreOriginal: d0.cuenta, valor: String(g0.valor ?? ''), valorDestino: String(g0.valorDestino ?? '') }; })() : {}), cuenta: r.cuenta || '', cuentaOriginal: r.cuenta || '', solicitudOrigenId: r.solicitudOrigenId || '', presupuestoItemId: r.presupuestoItemId || '', presupuestoItemIdOriginal: r.presupuestoItemId || '', moneda: r.moneda || getMoneda(r.empresa), monedaOriginal: r.moneda || getMoneda(r.empresa), valorDestino: String(r.valorDestino ?? ''), opcionesCeco: esIngreso ? cecosIngreso : (esTraslado ? cecosTrasladoSalida : cecosGasto), ...(esTraslado ? (() => { const g0 = gastos.find(g => g.id === r.id) || r; return { ceco: g0.ceco || '', esTraslado: true, cecoDestino: g0.cecoDestino || '', opcionesCecoDestino: cecosTrasladoEntrada }; })() : {}) })} title="Editar fecha, CECO, valor y concepto (solo en Finanzas)" aria-label="Editar" className="size-7 shrink-0 text-[#6C63D1]"><Pencil size={14} /></Button>
                                 )}
                               </div>
                             )}
