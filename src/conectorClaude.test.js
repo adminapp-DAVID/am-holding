@@ -17,6 +17,8 @@ describe('conector de Claude', () => {
     expect(puedeUsarConector('Gerente')).toBe(true);
     expect(puedeUsarConector('Responsable')).toBe(false);
     expect(puedeUsarConector('Contadora')).toBe(false);
+    expect(puedeUsarConector('Gerente', { asistente: 'ninguno' })).toBe(false);
+    expect(puedeUsarConector('Gerente', { asistente: 'ver' })).toBe(true);
   });
   it('describe los alcances', () => {
     expect(describirAlcances('openid email custom')).toEqual(['Identificarte', 'Ver tu correo', 'custom']);

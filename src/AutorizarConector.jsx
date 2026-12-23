@@ -30,12 +30,13 @@ const AutorizarConector = () => {
       supabase.from('usuarios').select('nombre, rol').eq('auth_user_id', session.user.id).maybeSingle(),
       supabase.rpc('current_rol'),
     ]);
+    const { data: filaRol } = yo ? await supabase.from('roles').select('permisos').eq('codigo', yo.rol).maybeSingle() : { data: null };
     setPerfil({ nombre: yo?.nombre || session.user.email, correo: session.user.email });
     const { data, error: err } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
     if (err) { setEstado('error'); setError('No se pudo leer la solicitud de Claude: ' + err.message); return; }
     if (data && 'redirect_url' in data && !('authorization_id' in data)) { setEstado('redirigiendo'); window.location.href = data.redirect_url; return; }
     setDetalle(data);
-    setEstado(yo && puedeUsarConector(rolBase) ? 'decidir' : 'sinRol');
+    setEstado(yo && puedeUsarConector(rolBase, filaRol?.permisos) ? 'decidir' : 'sinRol');
   }, [authorizationId]);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -90,7 +91,7 @@ const AutorizarConector = () => {
               {describirAlcances(detalle.scope).length > 0 && (
                 <ul className="m-0 pl-5 text-muted-foreground">{describirAlcances(detalle.scope).map(a => <li key={a}>{a}</li>)}</ul>
               )}
-              {estado === 'sinRol' && <p className="m-0 font-semibold text-destructive">Tu rol no tiene acceso al conector de Claude. Solo Administración, Coordinación Administrativa y Gerencia.</p>}
+              {estado === 'sinRol' && <p className="m-0 font-semibold text-destructive">Tu rol no tiene acceso al conector de Claude: es para quienes tienen permiso de usar el Asistente.</p>}
             </div>
           )}
           {error && <p className="m-0 text-sm font-semibold text-destructive">{error}</p>}
