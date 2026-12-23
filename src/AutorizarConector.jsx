@@ -70,7 +70,7 @@ const AutorizarConector = () => {
         <CardHeader>
           <img src={logoAmHolding} alt="AM Holding" className="mb-2 h-10 w-auto self-start" />
           <CardTitle className="flex items-center gap-2"><ShieldCheck size={18} className="text-primary" /> Conectar con Claude</CardTitle>
-          <CardDescription>Claude podrá consultar la información de AM Holding que tu usuario puede ver. Solo lectura: no aprueba, paga, edita ni borra.</CardDescription>
+          <CardDescription>Claude podrá consultar la información de AM Holding que tu usuario puede ver y, si tu rol lo permite, aprobar o devolver solicitudes, aprobar cuentas de cobro y registrar gastos o ingresos. Antes de cada acción te pide confirmación. No paga, edita ni borra.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {(estado === 'cargando' || estado === 'redirigiendo') && (
