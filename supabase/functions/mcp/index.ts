@@ -22,6 +22,9 @@ import { z } from 'npm:zod@3.25.76';
 
 // Roles (base, de current_rol()) que pueden usar el conector — los mismos del asistente.
 export const ROLES_CONECTOR = ['Administrador', 'Coordinadora Administrativa', 'Gerente'];
+// Permiso "Asistente" de la matriz de Roles y permisos (public.roles.permisos). Sin dato = el
+// máximo del rol base, que para estos roles siempre lo incluye; solo "ninguno" lo quita.
+export const tieneAsistente = (permisos: unknown) => (permisos as Record<string, unknown> | null)?.asistente !== 'ninguno';
 const ROLES_EQUIVALENTES: Record<string, string> = { 'Gerente Financiero': 'Coordinadora Administrativa', 'Coordinador Administrativo': 'Coordinadora Administrativa' };
 const MAX_FILAS_CONSULTA = 5000;   // filas que se leen de la base por consulta
 const MAX_FILAS_RESPUESTA = 200;   // filas que se devuelven a Claude (el resto se resume con agrupar_por)
@@ -255,6 +258,10 @@ export function crearHandler(deps: Deps) {
     const rol = (typeof rolBase === 'string' && rolBase) || ROLES_EQUIVALENTES[yo?.rol] || yo?.rol;
     if (!yo) return { sinPermiso: 'Tu cuenta no está vinculada a un usuario de AM Holding.' };
     if (!ROLES_CONECTOR.includes(rol)) return { sinPermiso: 'Tu rol no tiene acceso al conector de Claude.' };
+    // Misma regla que el menú de la app: la matriz de Roles y permisos puede quitar el Asistente
+    // ("ninguno") a un rol; sin ese permiso tampoco hay conector.
+    const { data: filaRol } = await sb.from('roles').select('permisos').eq('codigo', yo.rol).maybeSingle();
+    if (!tieneAsistente(filaRol?.permisos)) return { sinPermiso: 'Tu rol no tiene el permiso del Asistente (Roles y permisos).' };
     return { sb, yo: { nombre: yo.nombre, rol } };
   });
 

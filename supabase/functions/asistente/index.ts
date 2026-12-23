@@ -430,6 +430,9 @@ Deno.serve(async (req) => {
     const { data: rolBase } = await sb.rpc('current_rol');
     const rol = (typeof rolBase === 'string' && rolBase) || ROLES_EQUIVALENTES[yo?.rol] || yo?.rol;
     if (!yo || !ROLES_ASISTENTE.includes(rol)) return json({ error: 'Tu rol no tiene acceso al asistente.' }, 403);
+    // La matriz de Roles y permisos puede quitar el Asistente a un rol (nivel "ninguno").
+    const { data: filaRol } = await sb.from('roles').select('permisos').eq('codigo', yo.rol).maybeSingle();
+    if ((filaRol?.permisos as Record<string, unknown> | null)?.asistente === 'ninguno') return json({ error: 'Tu rol no tiene el permiso del Asistente (Roles y permisos).' }, 403);
 
     const body = await req.json();
     // Historial de la conversación: solo texto (las tablas no se reenvían; si hace falta, se consulta de nuevo).

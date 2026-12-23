@@ -1,6 +1,6 @@
 // Pruebas del conector MCP (Deno): MCP_SIN_SERVIDOR=1 deno test --allow-env --allow-net=registry.npmjs.org supabase/functions/mcp/mcp_test.ts
 import { assertEquals, assert } from 'jsr:@std/assert@1';
-import { crearHandler, agrupar } from './index.ts';
+import { crearHandler, agrupar, tieneAsistente } from './index.ts';
 
 const URL_SB = 'https://ejemplo.supabase.co';
 // Cliente falso: solo responde la tabla cecos.
@@ -60,4 +60,10 @@ Deno.test('initialize, tools/list y tools/call', async () => {
 Deno.test('agrupar suma exacto por mes', () => {
   const g = agrupar([{ fecha: '2026-01-05', valor: 10 }, { fecha: '2026-01-20', valor: 5 }, { fecha: '2026-02-01', valor: 1 }], ['mes'], ['valor']);
   assertEquals(g, [{ mes: '2026-01', cantidad: 2, total_valor: 15 }, { mes: '2026-02', cantidad: 1, total_valor: 1 }]);
+});
+
+Deno.test('permiso Asistente de la matriz', () => {
+  assertEquals(tieneAsistente(null), true);
+  assertEquals(tieneAsistente({ asistente: 'ver' }), true);
+  assertEquals(tieneAsistente({ asistente: 'ninguno' }), false);
 });

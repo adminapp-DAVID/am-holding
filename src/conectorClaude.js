@@ -15,7 +15,9 @@ export const leerAuthorizationId = (search) => {
   return id && /^[A-Za-z0-9_-]{8,200}$/.test(id) ? id : null;
 };
 
-export const puedeUsarConector = (rolBase) => ROLES_CONECTOR.includes(rolBase);
+// Igual que el Asistente: rol base permitido y la matriz de Roles y permisos no le quitó el
+// módulo "asistente" (nivel "ninguno").
+export const puedeUsarConector = (rolBase, permisos) => ROLES_CONECTOR.includes(rolBase) && permisos?.asistente !== 'ninguno';
 
 // Permisos (scopes) pedidos por el cliente, en palabras.
 export const describirAlcances = (scope) => {
