@@ -1,12 +1,16 @@
 // Edge Function "mcp" — Conector de AM Holding para Claude (claude.ai / Claude Desktop).
 //
-// Servidor MCP remoto (Streamable HTTP). Etapa 1: SOLO CONSULTA.
+// Servidor MCP remoto (Streamable HTTP). Etapa 1: consulta. Etapa 2: acciones (aprobar/devolver
+// solicitudes, aprobar cuentas de cobro, registrar un gasto o ingreso) solo para Administrador y
+// Coordinación Administrativa con el nivel "aprobar"/"editar" en Roles y permisos. Las acciones
+// escriben con el token del usuario: RLS, los triggers (políticas, OFN, auditoría y
+// notificaciones) aplican igual que en la app. Claude pide aprobación antes de cada acción.
 //
 // Cómo entra Claude: la persona agrega este conector en claude.ai → Claude la manda a iniciar
 // sesión con su usuario de AM Holding (servidor OAuth 2.1 de Supabase Auth + página de
 // consentimiento de la app, src/AutorizarConector.jsx) → Claude recibe un token de ESE usuario.
 // Cada consulta se hace con ese token, así que RLS aplica igual que en la app: Claude nunca ve
-// más de lo que ve esa persona. Esta función nunca escribe en la base.
+// más de lo que ve esa persona.
 //
 // Despliegue: Edge Functions → nueva función "mcp" con este código → Verify JWT DESACTIVADO
 // (la función valida el token ella misma y debe responder 401 con la dirección de los metadatos
@@ -25,6 +29,33 @@ export const ROLES_CONECTOR = ['Administrador', 'Coordinadora Administrativa', '
 // Permiso "Asistente" de la matriz de Roles y permisos (public.roles.permisos). Sin dato = el
 // máximo del rol base, que para estos roles siempre lo incluye; solo "ninguno" lo quita.
 export const tieneAsistente = (permisos: unknown) => (permisos as Record<string, unknown> | null)?.asistente !== 'ninguno';
+// Roles base que pueden hacer acciones (mismos que canApprove / ROLES_ACCIONES del asistente).
+export const ROLES_ACCIONES = ['Administrador', 'Coordinadora Administrativa'];
+const NIVELES = ['ninguno', 'ver', 'editar', 'aprobar'];
+// Nivel del rol en un módulo según la matriz; sin dato = el máximo, que para estos roles es "aprobar".
+export const nivelModulo = (permisos: unknown, modulo: string) => {
+  const v = (permisos as Record<string, unknown> | null)?.[modulo];
+  return typeof v === 'string' && NIVELES.includes(v) ? v : 'aprobar';
+};
+const alcanza = (nivel: string, minimo: string) => NIVELES.indexOf(nivel) >= NIVELES.indexOf(minimo);
+export type Permisos = { solicitudes: boolean; cuentasCobro: boolean; finanzas: boolean };
+export const permisosAcciones = (rolBase: string, permisos: unknown): Permisos => {
+  const base = ROLES_ACCIONES.includes(rolBase);
+  return {
+    solicitudes: base && alcanza(nivelModulo(permisos, 'solicitudes'), 'aprobar'),
+    cuentasCobro: base && alcanza(nivelModulo(permisos, 'cuentasCobro'), 'aprobar'),
+    finanzas: base && alcanza(nivelModulo(permisos, 'finanzas'), 'editar'),
+  };
+};
+// Cuentas de cada empresa — mismo listado que cuentasPorEmpresa en App.js y el asistente.
+const CUENTAS_POR_EMPRESA: Record<string, string[]> = {
+  'AM SPORTS GROUP SAS': ['CUENTA BANCOLOMBIA', 'CUENTA BBVA'],
+  'PRO INVESTMENTS GLOBAL SAS': ['CUENTA BANCOLOMBIA'],
+  'PRONOVA CAPITAL SAS': ['CUENTA BANCOLOMBIA'],
+  'FOR SEVEN MEDIA SAS': ['CUENTA BANCOLOMBIA'],
+  'ARKO': ['JPMORGAN'],
+  'CUBO': ['BANCOLOMBIA', 'ITAU', 'BTG', 'BBVA'],
+};
 const ROLES_EQUIVALENTES: Record<string, string> = { 'Gerente Financiero': 'Coordinadora Administrativa', 'Coordinador Administrativo': 'Coordinadora Administrativa' };
 const MAX_FILAS_CONSULTA = 5000;   // filas que se leen de la base por consulta
 const MAX_FILAS_RESPUESTA = 200;   // filas que se devuelven a Claude (el resto se resume con agrupar_por)
@@ -169,7 +200,7 @@ export function agrupar(filas: Record<string, unknown>[], por: string[], sumar: 
 
 const hoyBogota = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 
-export const INSTRUCCIONES = `Conector de AM Holding: gestión financiera de la holding (AM SPORTS GROUP SAS, PRO INVESTMENTS GLOBAL SAS, PRONOVA CAPITAL SAS, FOR SEVEN MEDIA SAS y ARKO). Solo consulta: no aprueba, paga, edita ni borra (eso se hace en la app).
+const INSTRUCCIONES_BASE = `Conector de AM Holding: gestión financiera de la holding (AM SPORTS GROUP SAS, PRO INVESTMENTS GLOBAL SAS, PRONOVA CAPITAL SAS, FOR SEVEN MEDIA SAS y ARKO).
 - Toda cifra sale de consultar_datos; nunca inventes datos. Para totales usa agrupar_por/sumar (sumas exactas).
 - Ves exactamente lo que el usuario conectado puede ver en la app (sus permisos).
 - Dinero: COP con separador de miles; ARKO maneja USD. Si moneda_pago tiene valor, esa es la moneda real del movimiento.
@@ -177,19 +208,41 @@ export const INSTRUCCIONES = `Conector de AM Holding: gestión financiera de la 
 - empresa, responsable y ceco son nombres: para filtrar por persona o empresa usa el operador "contiene".
 - Fechas en AAAA-MM-DD. Usa mi_usuario para saber la fecha de hoy y quién está conectado.`;
 
+const INSTRUCCIONES_ACCIONES = `
+Acciones (según el rol; mi_usuario dice cuáles tiene):
+- Antes de cualquier acción, identifica los registros exactos con consultar_datos (ids), muéstrale al usuario la lista (fecha, persona, tipo, valor, estado) y pídele que confirme en el chat. Nunca actúes por tu cuenta ni con datos inventados.
+- Si falta un dato obligatorio (motivo de devolución, cuenta, CECO, valor, fecha, estado), pregúntalo.
+- Después de la acción, informa exactamente lo que devolvió la herramienta (hechas y omitidas).
+- Pagar, editar, eliminar, traslados y pagos a tercero no se pueden desde aquí: se hacen en la app.`;
+
+export const instrucciones = (puedeActuar: boolean) => INSTRUCCIONES_BASE + (puedeActuar
+  ? INSTRUCCIONES_ACCIONES
+  : '\nSolo consulta: con este rol no se aprueba, paga, edita ni borra (eso se hace en la app).');
+export const INSTRUCCIONES = instrucciones(false);
+
 // Un servidor MCP por solicitud (modo sin sesión): las herramientas usan el cliente del usuario.
-export function crearServidor(sb: SupabaseClient, yo: { nombre: string; rol: string }) {
-  const server = new McpServer({ name: 'am-holding', version: '1.0.0' }, { instructions: INSTRUCCIONES });
+export type Yo = { id: string; nombre: string; rol: string; permisos: Permisos };
+const SIN_ACCIONES: Permisos = { solicitudes: false, cuentasCobro: false, finanzas: false };
+
+export function crearServidor(sb: SupabaseClient, yoEntrada: Omit<Yo, 'id' | 'permisos'> & Partial<Yo>) {
+  const yo: Yo = { id: '', permisos: SIN_ACCIONES, ...yoEntrada };
+  const puedeActuar = Object.values(yo.permisos).some(Boolean);
+  const server = new McpServer({ name: 'am-holding', version: '1.1.0' }, { instructions: instrucciones(puedeActuar) });
   const soloLectura = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const texto = (obj: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(obj) }] });
   const error = (msg: string) => ({ isError: true, content: [{ type: 'text' as const, text: msg }] });
 
   server.registerTool('mi_usuario', {
     title: 'Usuario conectado',
-    description: 'Quién está conectado (nombre y rol), la fecha de hoy en Bogotá y las tablas que se pueden consultar con sus columnas.',
+    description: 'Quién está conectado (nombre y rol), qué acciones puede hacer, la fecha de hoy en Bogotá y las tablas que se pueden consultar con sus columnas.',
     annotations: soloLectura,
   }, async () => texto({
     nombre: yo.nombre, rol: yo.rol, hoy: hoyBogota(),
+    acciones: {
+      aprobar_o_devolver_solicitudes: yo.permisos.solicitudes,
+      aprobar_cuentas_cobro: yo.permisos.cuentasCobro,
+      registrar_movimiento: yo.permisos.finanzas,
+    },
     tablas: Object.fromEntries(Object.entries(TABLAS).map(([k, t]) => [k, { descripcion: t.desc, columnas: [...t.columnas, ...t.rel.map(r => r.alias)] }])),
   }));
 
@@ -224,7 +277,115 @@ export function crearServidor(sb: SupabaseClient, yo: { nombre: string; rol: str
       return error(e instanceof Error ? e.message : String(e));
     }
   });
+
+  registrarAcciones(server, sb, yo, texto, error);
   return server;
+}
+
+// ── Etapa 2: acciones ───────────────────────────────────────────────────────────────────────
+type Respuesta = ReturnType<typeof textoRespuesta>;
+const textoRespuesta = (obj: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(obj) }] });
+
+function registrarAcciones(server: McpServer, sb: SupabaseClient, yo: Yo,
+  texto: (o: unknown) => Respuesta, error: (m: string) => Respuesta & { isError: boolean }) {
+  const ejecutar = (fn: () => Promise<unknown>) => async () => {
+    try { return texto(await fn()); } catch (e) { return error(e instanceof Error ? e.message : String(e)); }
+  };
+  const idsSchema = z.array(z.string()).min(1).max(50).describe('ids exactos (de consultar_datos).');
+
+  // Aprobar (Pendiente → Aprobado) o devolver (Pendiente/Aprobado → Devuelto, con motivo):
+  // los mismos campos que escribe handleChangeEstado en App.js.
+  const cambiarSolicitudes = async (ids: string[], nuevo: 'Aprobado' | 'Devuelto', motivo?: string) => {
+    const permitidos = nuevo === 'Aprobado' ? ['Pendiente'] : ['Pendiente', 'Aprobado'];
+    const unicos = [...new Set(ids.map(String))];
+    const { data, error: err } = await sb.from('solicitudes').select('id, estado, tipo, ofn, ofn_aprobacion').in('id', unicos);
+    if (err) throw new Error(err.message);
+    const filas = (data || []) as { id: string; estado: string; tipo: string; ofn: unknown; ofn_aprobacion: string | null }[];
+    const hechas: string[] = []; const omitidas: string[] = [];
+    for (const id of unicos) if (!filas.some(f => String(f.id) === id)) omitidas.push(`${id}: no existe o no tienes acceso`);
+    for (const f of filas) {
+      if (!permitidos.includes(f.estado)) { omitidas.push(`${f.id}: está en ${f.estado}`); continue; }
+      if (nuevo === 'Aprobado' && f.ofn && f.ofn_aprobacion !== 'Aprobada') { omitidas.push(`${f.id}: es una Operación Financiera Noss sin aprobación de Gerencia Noss`); continue; }
+      const ahora = new Date().toISOString();
+      const patch: Record<string, unknown> = { estado: nuevo, updated_at: ahora, revisado_por_id: yo.id, revisado_at: ahora };
+      if (nuevo === 'Devuelto') patch.motivo_devolucion = motivo;
+      // eq('estado', …): si alguien la cambió mientras tanto, no se pisa. select('id'): detecta RLS.
+      const { data: act, error: e2 } = await sb.from('solicitudes').update(patch).eq('id', f.id).eq('estado', f.estado).select('id');
+      if (e2) omitidas.push(`${f.id}: ${e2.message}`);
+      else if (!act?.length) omitidas.push(`${f.id}: no se pudo cambiar (sin permiso o cambió de estado)`);
+      else hechas.push(String(f.id));
+    }
+    return { hechas: hechas.length, ids_hechos: hechas, omitidas };
+  };
+
+  if (yo.permisos.solicitudes) {
+    server.registerTool('aprobar_solicitudes', {
+      title: 'Aprobar solicitudes',
+      description: 'Aprueba solicitudes que están Pendiente (Pendiente → Aprobado). No paga. Antes, muestra la lista al usuario y pide su confirmación en el chat.',
+      inputSchema: { ids: idsSchema },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ ids }: { ids: string[] }) => ejecutar(() => cambiarSolicitudes(ids, 'Aprobado'))());
+
+    server.registerTool('devolver_solicitudes', {
+      title: 'Devolver solicitudes',
+      description: 'Devuelve solicitudes Pendiente o Aprobado al colaborador (→ Devuelto) con un motivo que él verá. Antes, muestra la lista y el motivo al usuario y pide su confirmación.',
+      inputSchema: { ids: idsSchema, motivo: z.string().min(3).max(1000).describe('Motivo de la devolución (lo verá el colaborador).') },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    }, async ({ ids, motivo }: { ids: string[]; motivo: string }) => ejecutar(() => cambiarSolicitudes(ids, 'Devuelto', motivo.trim()))());
+  }
+
+  if (yo.permisos.cuentasCobro) {
+    server.registerTool('aprobar_cuentas_cobro', {
+      title: 'Aprobar cuentas de cobro',
+      description: 'Aprueba cuentas de cobro que están Pendiente (→ Aprobado). Antes, muestra la lista al usuario y pide su confirmación.',
+      inputSchema: { ids: idsSchema },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ ids }: { ids: string[] }) => ejecutar(async () => {
+      const unicos = [...new Set(ids.map(String))];
+      const { data, error: err } = await sb.from('cuentas_cobro').update({ estado: 'Aprobado' }).in('id', unicos).eq('estado', 'Pendiente').select('id');
+      if (err) throw new Error(err.message);
+      const hechas = (data || []).map((f: { id: unknown }) => String(f.id));
+      return { hechas: hechas.length, ids_hechos: hechas, omitidas: unicos.filter(i => !hechas.includes(i)).map(i => `${i}: no estaba Pendiente, no existe o no tienes permiso`) };
+    })());
+  }
+
+  if (yo.permisos.finanzas) {
+    server.registerTool('registrar_movimiento', {
+      title: 'Registrar gasto o ingreso',
+      description: `Registra UN Gasto o Ingreso en Finanzas, sin soportes (se adjuntan luego en la app). Empresas y cuentas: ${Object.entries(CUENTAS_POR_EMPRESA).map(([e, c]) => `${e}: ${c.join(' / ')}`).join('; ')}. El CECO debe existir y estar activo (tabla cecos; CECO-… para gastos, CEIN-… para ingresos). Antes, muestra el movimiento completo al usuario y pide su confirmación.`,
+      inputSchema: {
+        tipo: z.enum(['Gasto', 'Ingreso']),
+        fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('AAAA-MM-DD'),
+        empresa: z.enum(Object.keys(CUENTAS_POR_EMPRESA) as [string, ...string[]]),
+        cuenta: z.string(),
+        ceco: z.string().describe('Código exacto del CECO, ej. CECO-013-GA.'),
+        detalle: z.string().min(2).max(500),
+        valor: z.number().positive(),
+        estado: z.enum(['Pendiente', 'Pagado']),
+        observaciones: z.string().max(1000).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (m: { tipo: 'Gasto' | 'Ingreso'; fecha: string; empresa: string; cuenta: string; ceco: string; detalle: string; valor: number; estado: string; observaciones?: string }) => ejecutar(async () => {
+      if (Number.isNaN(Date.parse(m.fecha))) throw new Error('Fecha inválida (AAAA-MM-DD).');
+      if (!CUENTAS_POR_EMPRESA[m.empresa]?.includes(m.cuenta)) throw new Error(`Cuenta inválida para ${m.empresa}. Opciones: ${(CUENTAS_POR_EMPRESA[m.empresa] || []).join(', ')}`);
+      const tipoCeco = m.tipo === 'Ingreso' ? 'Ingreso' : 'Gasto';
+      const [{ data: ceco }, { data: empresa }] = await Promise.all([
+        sb.from('cecos').select('id, codigo, nombre, tipo, activo').eq('codigo', m.ceco).maybeSingle(),
+        sb.from('empresas').select('id, nombre').eq('nombre', m.empresa).maybeSingle(),
+      ]);
+      if (!ceco || ceco.activo === false) throw new Error(`El CECO ${m.ceco} no existe o está inactivo.`);
+      if (ceco.tipo !== tipoCeco) throw new Error(`El CECO ${m.ceco} es de tipo ${ceco.tipo}; para un ${m.tipo} usa uno de tipo ${tipoCeco}.`);
+      if (!empresa) throw new Error(`No se encontró la empresa ${m.empresa}.`);
+      const tabla = m.tipo === 'Ingreso' ? 'ingresos' : 'gastos';
+      const { data, error: err } = await sb.from(tabla).insert({
+        fecha: m.fecha, tipo: m.tipo, empresa_id: empresa.id, responsable_id: null, ceco_id: ceco.id,
+        cuenta: m.cuenta, detalle: m.detalle.trim(), valor: m.valor, estado: m.estado,
+        observaciones: [m.observaciones?.trim(), 'Registrado desde Claude (conector).'].filter(Boolean).join(' '),
+      }).select('id').single();
+      if (err) throw new Error(err.message);
+      return { registrado: true, tabla, id: data?.id, resumen: `${m.tipo} ${m.estado} de ${m.valor} — ${m.detalle} (${m.empresa}, ${m.cuenta}, ${ceco.codigo})` };
+    })());
+  }
 }
 
 // Dirección pública de esta función y de sus metadatos OAuth (RFC 9728).
@@ -238,7 +399,7 @@ type Deps = {
   supabaseUrl: string;
   anonKey: string;
   // Valida el token y devuelve el cliente con los permisos del usuario, o null si no es válido.
-  autenticar?: (token: string) => Promise<{ sb: SupabaseClient; yo: { nombre: string; rol: string } } | { sinPermiso: string } | null>;
+  autenticar?: (token: string) => Promise<{ sb: SupabaseClient; yo: Omit<Yo, 'id' | 'permisos'> & Partial<Yo> } | { sinPermiso: string } | null>;
 };
 
 export function crearHandler(deps: Deps) {
@@ -253,7 +414,7 @@ export function crearHandler(deps: Deps) {
     });
     const { data: { user } } = await sb.auth.getUser(token);
     if (!user) return null;
-    const { data: yo } = await sb.from('usuarios').select('nombre, rol').eq('auth_user_id', user.id).maybeSingle();
+    const { data: yo } = await sb.from('usuarios').select('id, nombre, rol').eq('auth_user_id', user.id).maybeSingle();
     const { data: rolBase } = await sb.rpc('current_rol');
     const rol = (typeof rolBase === 'string' && rolBase) || ROLES_EQUIVALENTES[yo?.rol] || yo?.rol;
     if (!yo) return { sinPermiso: 'Tu cuenta no está vinculada a un usuario de AM Holding.' };
@@ -262,7 +423,7 @@ export function crearHandler(deps: Deps) {
     // ("ninguno") a un rol; sin ese permiso tampoco hay conector.
     const { data: filaRol } = await sb.from('roles').select('permisos').eq('codigo', yo.rol).maybeSingle();
     if (!tieneAsistente(filaRol?.permisos)) return { sinPermiso: 'Tu rol no tiene el permiso del Asistente (Roles y permisos).' };
-    return { sb, yo: { nombre: yo.nombre, rol } };
+    return { sb, yo: { id: yo.id, nombre: yo.nombre, rol, permisos: permisosAcciones(rol, filaRol?.permisos) } };
   });
 
   return async (req: Request): Promise<Response> => {
